@@ -11,6 +11,7 @@ import { emptyAppData } from '../cloud/scope';
 import { getSupabase, supabaseApi } from '../cloud/client';
 import { applyFlushResult, applyPull, applyRestoreStale, backoffMs, flushOp, planDelete, planSave, pullAll, type CloudApi, type FlushResult } from '../cloud/engine';
 import { newUuid } from '../cloud/uuid';
+import { createPhotoUrlCache } from '../cloud/photoUrls';
 import { useAuth } from '../auth/AuthContext';
 
 interface Ctx {
@@ -50,7 +51,7 @@ interface Ctx {
   dismissStaleEdit(id: string): void;
   retrySync(): void;
   /** signed URL (1h, cached in memory) or local copy for an item's photo */
-  resolvePhoto(item: Item): Promise<string | undefined>;
+  resolvePhoto(item: Item, forceFresh?: boolean): Promise<string | undefined>;
   /** wipes this account's cache from the device, then signs out */
   signOutAccount(): Promise<void>;
 }
@@ -61,8 +62,6 @@ export const useApp = () => {
   if (!c) throw new Error('AppProvider missing');
   return c;
 };
-
-const PHOTO_TTL = 3600;
 
 export function AppProvider({ userId, email, children }: { userId: string; email: string; children: React.ReactNode }) {
   const auth = useAuth();
@@ -81,16 +80,17 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   const allRef = useRef(all);
   allRef.current = all;
   const wiped = useRef(false);
+  const cacheUnreadable = useRef(false);
   const flushing = useRef(false);
   const failStreak = useRef(0);
   const rerun = useRef(false);
   const alive = useRef(true);
-  const photoCache = useRef(new Map<string, { exp: number; url: Promise<string> }>());
+  const photoUrls = useMemo(() => (api ? createPhotoUrlCache((p, ttl) => api.signedUrl(p, ttl)) : null), [api]);
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { loadData(userId).then((d) => { if (!alive.current) return; setAll(d); setReady(true); }); }, [userId]);
+  useEffect(() => { loadData(userId).then(({ data: d, readFailed }) => { if (!alive.current) return; if (readFailed) { cacheUnreadable.current = true; setLocalSaveFailed(true); } setAll(d); setReady(true); }); }, [userId]);
   useEffect(() => {
-    if (!ready || wiped.current) return;
+    if (!ready || wiped.current || cacheUnreadable.current) return; // never overwrite a cache we could not read
     saveData(all).then((ok) => { if (alive.current) setLocalSaveFailed(!ok); });
   }, [all, ready]);
 
@@ -194,15 +194,11 @@ export function AppProvider({ userId, email, children }: { userId: string; email
     setAll((a) => ({ ...a, data: fn(a.data) }));
   }, []);
 
-  const resolvePhoto = useCallback(async (item: Item): Promise<string | undefined> => {
+  const resolvePhoto = useCallback(async (item: Item, forceFresh = false): Promise<string | undefined> => {
     if (item.photoUri) return item.photoUri;
-    if (!item.photoPath || !api) return undefined;
-    const hit = photoCache.current.get(item.photoPath);
-    if (hit && hit.exp > Date.now()) return hit.url.catch(() => undefined);
-    const url = api.signedUrl(item.photoPath, PHOTO_TTL);
-    photoCache.current.set(item.photoPath, { exp: Date.now() + (PHOTO_TTL - 600) * 1000, url });
-    return url.catch(() => { photoCache.current.delete(item.photoPath!); return undefined; });
-  }, [api]);
+    if (!item.photoPath || !photoUrls) return undefined;
+    return photoUrls.get(item.photoPath, forceFresh);
+  }, [photoUrls]);
 
   const setChoice = (d: ModeData, k: string, fn: (c: Choice) => Choice): ModeData => ({
     ...d, choices: { ...d.choices, [k]: fn(d.choices[k] ?? { variant: 0 }) },

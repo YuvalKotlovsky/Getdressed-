@@ -4,8 +4,7 @@ import { File, Paths } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import type { AppData } from '../types';
 
-import { emptyAppData, parseStored } from '../cloud/scope';
-import { createCache } from './cache';
+import { createCache, loadAccount } from './cache';
 
 const cache = createCache(AsyncStorage);
 
@@ -13,13 +12,8 @@ const cache = createCache(AsyncStorage);
  * Local cache for ONE account (`wmw:v2:<user id>`). The old browser/demo blob `wmw:v1` is never read,
  * imported or deleted: a new account always starts empty.
  */
-export async function loadData(userId: string): Promise<AppData> {
-  try {
-    const s = await cache.read(userId);
-    const d = parseStored(s, userId);
-    if (d) return d;
-  } catch {}
-  return emptyAppData(userId);
+export async function loadData(userId: string): Promise<{ data: AppData; readFailed: boolean }> {
+  return loadAccount(cache, userId);
 }
 
 /** Returns false when the device could not store the data (full disk, blocked storage). */
