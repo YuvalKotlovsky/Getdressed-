@@ -43,13 +43,22 @@ def model_revision() -> str:
     return str(load_model_lock()["revision"])
 
 
+def _guard(p: Path) -> Path:
+    """Private data must never live inside the repository (it could be committed by accident)."""
+    p = p.expanduser().resolve()
+    for parent in [p, *p.parents]:
+        if (parent / ".git").exists():
+            raise SystemExit(f"refusing a data directory inside a git repository ({p}); set WMW_DATA_DIR elsewhere")
+    return p
+
+
 def data_dir(override: str | os.PathLike | None = None) -> Path:
     if override:
-        return Path(override).expanduser()
+        return _guard(Path(override))
     env = os.environ.get("WMW_DATA_DIR")
     if env:
-        return Path(env).expanduser()
-    return Path.home() / "WearMyWeekData" / "outfit-ranker"
+        return _guard(Path(env))
+    return _guard(Path.home() / "WearMyWeekData" / "outfit-ranker")
 
 
 def cache_dir(dd: Path) -> Path:

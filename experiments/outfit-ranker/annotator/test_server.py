@@ -381,6 +381,10 @@ class PersistenceTests(Base):
             json.dump(server.empty_state(), f)
         self.start()
 
+    def test_second_server_on_same_data_dir_refused(self):
+        with self.assertRaises(server.StateError):
+            server.make_server(self.data_dir, 0, quiet=True)
+
     def test_refuses_data_dir_inside_repo(self):
         root = server.repo_root()
         if root is None:

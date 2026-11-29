@@ -209,7 +209,11 @@ def build_split(
     comps, canon_report = canonicalise(judgments)
     per: Dict[str, List[Dict[str, Any]]] = {s: [] for s in SPLITS}
     straddling = 0
+    unknown = 0
     for rec in comps:
+        if any(g not in gsplit for g in rec["a"] + rec["b"]):
+            unknown += 1  # hand-edited state: judgment references a garment that does not exist; excluded, reported
+            continue
         sp = {gsplit[g] for g in rec["a"] + rec["b"]}
         if len(sp) == 1:
             per[next(iter(sp))].append(rec)
@@ -232,6 +236,8 @@ def build_split(
         "report": {
             **{k: v for k, v in canon_report.items()},
             "dropped_straddling": straddling,
+            "dropped_unknown_garment": unknown,
+            "garments_without_dhash": sum(1 for g in garments if not g.get("dhash")),  # near-duplicates of these cannot be detected
             "counts": counts,
             "clusters": len(clusters),
             "largest_cluster": max((len(c) for c in clusters), default=0),

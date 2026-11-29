@@ -197,7 +197,7 @@ def load_run(run_dir: Path) -> Tuple[OutfitScorer, Dict[str, Any]]:
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     mc = meta["model_config"]
     model = OutfitScorer(mc["emb_dim"], mc["proj"], mc["hidden"])
-    model.load_state_dict(torch.load(Path(run_dir) / "weights.pt", map_location="cpu"))
+    model.load_state_dict(torch.load(Path(run_dir) / "weights.pt", map_location="cpu", weights_only=True))
     model.eval()
     return model, meta
 

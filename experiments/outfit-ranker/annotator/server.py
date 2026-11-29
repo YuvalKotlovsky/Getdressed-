@@ -378,6 +378,13 @@ class Store:
         self.sp = self.dir / "state.json"
         self.bp = self.dir / "state.json.bak"
         self.lock = threading.RLock()
+        # one server per data directory: a second instance would silently overwrite the first one's judgments
+        import fcntl
+        self._lockfile = open(self.dir / ".server.lock", "w")
+        try:
+            fcntl.flock(self._lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise StateError("Another annotator server is already using %s. Close it first." % self.dir)
         self.message = None
         self.state = self._load()
 
@@ -655,7 +662,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding"):
             raise ApiError(411, "Content-Length required")
         raw = self.headers.get("Content-Length")
-        if raw is None or not raw.isdigit():
+        if raw is None or not (raw.isascii() and raw.isdigit()):
             raise ApiError(411, "Content-Length required")
         n = int(raw)
         if n > cap:
@@ -761,10 +768,20 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def server_close(self):
+        super().server_close()
+        lf = getattr(getattr(self, "store", None), "_lockfile", None)
+        if lf is not None:
+            lf.close()  # releases the data-directory lock
+
 
 def make_server(data_dir, port=0, quiet=False):
     store = Store(data_dir)
-    srv = Server(("127.0.0.1", port), Handler)
+    try:
+        srv = Server(("127.0.0.1", port), Handler)
+    except OSError:
+        store._lockfile.close()
+        raise
     srv.store = store
     srv.quiet = quiet
     return srv
