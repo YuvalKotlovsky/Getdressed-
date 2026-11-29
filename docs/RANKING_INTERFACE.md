@@ -22,3 +22,6 @@ interface OutfitRanker {
 
 ## Plugging in `experiments/outfit-ranker`
 Implement `OutfitRanker` around the trained model (load weights once; `version` = model id, e.g. `lr-2026-12-01`), then pass it via `PlanContext.ranker` (or `buildWeek` plumbing) behind a flag. Compare against `rules-1` on the same candidate sets; no change to eligibility or UI is needed. Hebrew strings and the reason text are unchanged. Not yet wired: `buildWeek`/`week.ts` and `AppProvider` do not pass a ranker, so the app always uses `rules-1`.
+
+## Purity requirement
+A ranker MUST be pure: it receives the live `Item` objects and context arrays (`history`, `usedToday`) and must not mutate them. Eligibility has already run, so a mutation (e.g. flipping `available`) would corrupt user data without being re-checked. Rankers must also return a finite number per candidate in the same order; anything else triggers the fallback to `rules-1`. Fallback reasons are returned in `RankResult.fallback` and are currently not surfaced in the UI (open item). Reviewer note: the baseline snapshot covers top picks, layers and option counts only; a full-order snapshot is a follow-up.
