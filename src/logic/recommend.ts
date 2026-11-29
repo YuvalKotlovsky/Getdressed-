@@ -1,9 +1,9 @@
-import { COLORS } from '../theme';
 import { classifyTitle, defaultDressiness } from './classify';
-import { daysDiff } from './dates';
+import { colorScore, ruleRanker, scoreWithFallback, weatherOf } from './ranking';
+import type { OutfitRanker, RankingContext } from './ranking';
 import type {
-  CalEvent, Category, Choice, DayPlan, HistoryEntry, Item, MissingPart, ModeData, Occasion, Outfit, Part,
-  PlanEntry, Weather, WeatherPoint,
+  CalEvent, Choice, DayPlan, HistoryEntry, Item, MissingPart, ModeData, Occasion, Outfit, Part,
+  PlanEntry, WeatherPoint,
 } from '../types';
 
 /** Dressiness window accepted for an occasion. */
@@ -15,15 +15,7 @@ const WINDOW: Record<Occasion, [number, number]> = {
   formal: [3, 3],
 };
 
-const DEFAULT_WEATHER: Record<Category, Weather[]> = {
-  top: ['hot', 'mild', 'cold'],
-  bottom: ['hot', 'mild', 'cold'],
-  dress: ['hot', 'mild', 'cold'],
-  shoes: ['hot', 'mild', 'cold'],
-  activewear: ['hot', 'mild', 'cold'],
-  outerwear: ['mild', 'cold'],
-};
-export const weatherOf = (i: Item): Weather[] => (i.weather && i.weather.length ? i.weather : DEFAULT_WEATHER[i.category]);
+export { colorScore, weatherOf };
 
 const NO_WEATHER: WeatherPoint = { temp: 21, band: 'mild', source: 'season' };
 
@@ -64,41 +56,6 @@ function layerEligible(item: Item, occasion: Occasion): boolean {
   return fitsOccasion(item, occasion);
 }
 
-function colorPairScore(a: string, b: string): number {
-  const ca = COLORS[a];
-  const cb = COLORS[b];
-  if (!ca || !cb) return 0;
-  if (a === b) return 0.5;
-  if (ca.neutral && cb.neutral) {
-    if ((a === 'black' && b === 'brown') || (a === 'brown' && b === 'black')) return -1;
-    if ((a === 'black' && b === 'navy') || (a === 'navy' && b === 'black')) return -0.5;
-    return 1;
-  }
-  if (ca.neutral || cb.neutral) return 1;
-  return -1.5; // two different bright colours
-}
-
-export function colorScore(items: Item[]): number {
-  let s = 0;
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) s += colorPairScore(items[i].color, items[j].color);
-  }
-  return s;
-}
-
-function recencyPenalty(items: Item[], history: HistoryEntry[], today: string): number {
-  let p = 0;
-  for (const it of items) {
-    for (const h of history) {
-      if (!h.itemIds.includes(it.id)) continue;
-      const ago = daysDiff(h.dateKey, today);
-      if (ago >= 0 && ago <= 2) p += 3;
-      else if (ago > 2 && ago <= 7) p += 1.5;
-    }
-  }
-  return p;
-}
-
 function combos(lists: Item[][]): Item[][] {
   return lists.reduce<Item[][]>((acc, list) => acc.flatMap((a) => list.map((x) => [...a, x])), [[]]);
 }
@@ -113,8 +70,17 @@ export interface RankInput {
   weather?: WeatherPoint;
 }
 
+export interface RankResult {
+  ranked: { items: Item[]; score: number }[];
+  missing: MissingPart[];
+  partial: Item[];
+  /** version of the ranker that produced the order (ruleRanker's when a fallback happened) */
+  rankerVersion: string;
+  fallback?: { requested: string; reason: string };
+}
+
 /** Ranked complete outfits (all required parts present), or a best-effort partial one with `missing`. */
-export function rankOutfits(inp: RankInput): { ranked: { items: Item[]; score: number }[]; missing: MissingPart[]; partial: Item[] } {
+export function rankOutfits(inp: RankInput, ranker: OutfitRanker = ruleRanker): RankResult {
   const band = (inp.weather ?? NO_WEATHER).band;
   const pool = inp.items.filter((i) => eligible(i, inp.occasion));
   const by = (p: Part) => pool.filter((i) => i.part === p).sort((a, b) => a.id.localeCompare(b.id));
@@ -128,29 +94,20 @@ export function rankOutfits(inp: RankInput): { ranked: { items: Item[]; score: n
   ];
   if (inp.occasion !== 'workout') patterns.push({ parts: ['full', 'shoes'], lists: [dresses, shoes] });
 
-  // Scores are averaged per item / per colour pair so 2-piece (dress) and 3-piece outfits compete fairly.
-  const score = (items: Item[]) => {
-    const pairs = (items.length * (items.length - 1)) / 2;
-    let s = pairs ? colorScore(items) / pairs : 0;
-    for (const it of items) {
-      let a = 0;
-      if (it.favorite) a += 1;
-      a -= Math.abs(it.dressiness - inp.dressiness) * 0.5; // prefer pieces close to the requested dressiness
-      a += weatherOf(it).includes(band) ? 1.5 : -3; // weather ranks after occasion/dressiness filtering
-      if (inp.usedToday?.has(it.id)) a -= 4;
-      if (it.part === 'full' && (inp.occasion === 'evening' || inp.occasion === 'formal')) a += 1.5; // a dress is the natural going-out piece
-      s += a / items.length;
-    }
-    s -= recencyPenalty(items, inp.history, inp.today) / items.length;
-    return s;
+  const ctx: RankingContext = {
+    occasion: inp.occasion, dressiness: inp.dressiness, weather: inp.weather ?? NO_WEATHER,
+    history: inp.history, today: inp.today, usedToday: inp.usedToday,
   };
+  const score = (items: Item[]) => ruleRanker.score([{ items }], ctx)[0];
 
   const complete = patterns.flatMap((p) => (p.lists.every((l) => l.length > 0) ? combos(p.lists) : []));
   if (complete.length) {
+    // Eligibility is already applied: the ranker only orders these valid candidates.
+    const run = scoreWithFallback(ranker, complete.map((items) => ({ items })), ctx);
     const ranked = complete
-      .map((items) => ({ items, score: score(items) }))
+      .map((items, i) => ({ items, score: run.scores[i] }))
       .sort((a, b) => b.score - a.score || a.items.map((i) => i.id).join().localeCompare(b.items.map((i) => i.id).join()));
-    return { ranked, missing: [], partial: [] };
+    return { ranked, missing: [], partial: [], rankerVersion: run.version, fallback: run.fallback };
   }
 
   // Nothing complete: pick the pattern missing the fewest parts, show what we do have.
@@ -162,7 +119,7 @@ export function rankOutfits(inp: RankInput): { ranked: { items: Item[]; score: n
   }
   const missing = best.parts.filter((_, i) => best.lists[i].length === 0);
   const partial = best.lists.filter((l) => l.length > 0).map((l) => l.map((i) => ({ i, s: score([i]) })).sort((a, b) => b.s - a.s)[0].i);
-  return { ranked: [], missing, partial };
+  return { ranked: [], missing, partial, rankerVersion: ruleRanker.version };
 }
 
 /** How much of a layer does this weather/occasion call for? */
@@ -217,11 +174,11 @@ export function reasonFor(occasion: Occasion, event: CalEvent | null, o: { items
   return parts.join(parts.length > 1 && o.layer ? ', ו' : ' ');
 }
 
-export function buildOutfit(inp: RankInput, variant: number, event: CalEvent | null): Outfit {
+export function buildOutfit(inp: RankInput, variant: number, event: CalEvent | null, ranker: OutfitRanker = ruleRanker): Outfit {
   const weather = inp.weather ?? NO_WEATHER;
   const hour = event ? new Date(event.start).getHours() : 12;
   const need = layerNeed(inp.occasion, weather, hour);
-  const { ranked, missing, partial } = rankOutfits(inp);
+  const { ranked, missing, partial, rankerVersion } = rankOutfits(inp, ranker);
 
   let items: Item[];
   let options: number;
@@ -233,13 +190,15 @@ export function buildOutfit(inp: RankInput, variant: number, event: CalEvent | n
   const layer = need === 'none' || ranked.length === 0 ? undefined : pickLayer(inp, items, need);
   const missingLayer = need === 'required' && ranked.length > 0 && !layer;
   const reason = reasonFor(inp.occasion, event, { items, layer, need, weather });
-  return { items, missing: ranked.length ? [] : missing, options, reason, layer, layerNeed: need, missingLayer, weather };
+  return { items, missing: ranked.length ? [] : missing, options, reason, layer, layerNeed: need, missingLayer, weather, rankerVersion };
 }
 
 export interface PlanContext {
   data: ModeData;
   today: string;
   weather?: (ms: number) => WeatherPoint;
+  /** optional replacement for the scoring step; eligibility is unaffected */
+  ranker?: OutfitRanker;
 }
 
 export const entryKeyFor = (e: CalEvent | null): string => (e ? e.id : 'free');
@@ -286,7 +245,7 @@ export function planDay(dKey: string, events: CalEvent[], ctx: PlanContext): Day
       };
       saved = true;
     } else {
-      outfit = buildOutfit(input, choice?.variant ?? 0, event);
+      outfit = buildOutfit(input, choice?.variant ?? 0, event, ctx.ranker);
     }
     outfit.items.forEach((i) => used.add(i.id));
     if (outfit.layer) used.add(outfit.layer.id);

@@ -66,6 +66,8 @@ export interface Outfit {
   /** a required layer is needed (cold) but the closet has none */
   missingLayer?: boolean;
   weather: WeatherPoint;
+  /** version of the OutfitRanker that ordered the candidates (absent on older/saved data) */
+  rankerVersion?: string;
 }
 
 export interface PlanEntry {
