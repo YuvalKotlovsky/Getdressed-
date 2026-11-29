@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCache, type KV } from '../src/storage/cache';
+import { createCache, loadAccount, type KV } from '../src/storage/cache';
 import { emptyAppData } from '../src/cloud/scope';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -54,4 +54,23 @@ test('a failing write reports false and does not break the queue', async () => {
   const c = createCache(kv);
   assert.equal(await c.save(emptyAppData(A)), false);
   await c.clear(A);
+});
+
+test('regression: a cache that cannot be READ is reported, not silently replaced by an empty account', async () => {
+  const mine = emptyAppData(A);
+  mine.sync.pending = { x: { kind: 'upsert', attempts: 3, cleanup: [] } };
+  const stored = JSON.stringify(mine);
+  let fails = 3;
+  const kv: KV = { getItem: async () => { if (fails-- > 0) throw new Error('storage busy'); return stored; }, setItem: async () => {}, removeItem: async () => {} };
+  const cache = createCache(kv);
+  const nowait = async () => {};
+  const bad = await loadAccount(cache, A, 3, nowait);
+  assert.equal(bad.readFailed, true); // the app must not save this empty fallback over the stored blob
+  assert.deepEqual(bad.data.sync.pending, {});
+  fails = 1; // a transient failure is retried and the real data (with the unsent edit) comes back
+  const ok = await loadAccount(cache, A, 3, nowait);
+  assert.equal(ok.readFailed, false);
+  assert.deepEqual(Object.keys(ok.data.sync.pending), ['x']);
+  const none = await loadAccount(createCache({ getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }), A, 3, nowait);
+  assert.equal(none.readFailed, false); // nothing stored = a fresh account, safe to save
 });
