@@ -1,5 +1,7 @@
 # Wear My Week (CLAUDE.md)
 
+**Roadmap and current status: [docs/ROADMAP.md](docs/ROADMAP.md)** (milestones, acceptance criteria, owner actions).
+
 **Goal:** a personal wardrobe planner for iPhone/Android. It learns what is in my closet from photos and suggests outfits (only from my own clothes) based on my phone calendar: today + the next 6 days.
 
 **Hebrew + RTL everywhere.** All UI strings are Hebrew. Use `rowDir`/`text()` from `src/ui.ts` for rows and text (works whether or not the OS already flipped layout). Warm off-white background (`src/theme.ts`), large photos, 3 tabs: היום / השבוע / הארון שלי.
