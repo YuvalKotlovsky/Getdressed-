@@ -57,13 +57,13 @@ export function remoteToItem(row: RemoteRow, local?: Item): Item {
 
 /** Queue an upsert for a saved item. A changed local photo gets a fresh photo id; an earlier uploaded attempt is cleaned up later. */
 export function planSave(prev: Item | undefined, next: Item, prevOp: SyncOp | undefined, newId: () => string): SyncOp {
-  const base: SyncOp = prevOp && prevOp.kind === 'upsert' ? { ...prevOp } : { kind: 'upsert', attempts: 0, cleanup: [] };
+  const base: SyncOp = prevOp && prevOp.kind === 'upsert' ? { ...prevOp } : { kind: 'upsert', attempts: 0, cleanup: [], ...(prev ? {} : { created: true }) };
   if (next.photoUri && next.photoUri !== prev?.photoUri) {
     const cleanup = [...(base.cleanup ?? [])];
     if (base.uploadedPath) cleanup.push(base.uploadedPath); // superseded upload from a failed earlier attempt
-    return { ...base, cleanup, photoLocalUri: next.photoUri, photoId: newId(), uploadedPath: undefined, attempts: 0, lastError: undefined };
+    return { ...base, cleanup, photoLocalUri: next.photoUri, photoId: newId(), uploadedPath: undefined, attempts: 0, serverFailures: undefined, lastError: undefined };
   }
-  return { ...base, attempts: 0, lastError: undefined };
+  return { ...base, attempts: 0, serverFailures: undefined, lastError: undefined };
 }
 
 export function planDelete(prev: Item | undefined, prevOp: SyncOp | undefined): SyncOp {
@@ -72,7 +72,7 @@ export function planDelete(prev: Item | undefined, prevOp: SyncOp | undefined): 
 }
 
 export type FlushResult =
-  | { done: true; photoPath?: string | null }
+  | { done: true; photoPath?: string | null; /** object this attempt uploaded (so a stale result can still clean it up) */ uploaded?: string }
   /** the item was deleted elsewhere: the edit is NOT saved; `discard` are uploaded objects that can be removed */
   | { done: true; rejected: 'deleted'; discard: string[] }
   | { done: false; op: SyncOp };
@@ -96,7 +96,12 @@ export async function flushOp(
     if (op.photoLocalUri && op.photoId) {
       const target = photoObjectPath(userId, itemId, op.photoId);
       if (op.uploadedPath !== target) {
-        await api.uploadPhoto(target, await readPhoto(op.photoLocalUri));
+        let bytes: ArrayBuffer;
+        try { bytes = await readPhoto(op.photoLocalUri); } catch (e) {
+          // the local file is gone/unreadable: retrying cannot help, so the op is stuck right away (user can discard it)
+          return { done: false, op: { ...cur, attempts: cur.attempts + 1, serverFailures: STUCK_AFTER, lastError: `photo_unreadable: ${msg(e)}`.slice(0, 200) } };
+        }
+        await api.uploadPhoto(target, bytes);
         cur = { ...cur, uploadedPath: target }; // persisted even if the row write below fails
       }
       path = target;
@@ -104,22 +109,44 @@ export async function flushOp(
     await api.upsertItem({ id: itemId, data: itemToRemoteData(item), photo_path: path });
     const stale = [...(op.cleanup ?? []), item.photoPath && item.photoPath !== path ? item.photoPath : undefined].filter((x): x is string => !!x);
     if (stale.length) await api.removePhotos(stale).catch(() => {});
-    return { done: true, photoPath: path };
+    return { done: true, photoPath: path, uploaded: cur.uploadedPath };
   } catch (e) {
     if (op.kind === 'upsert' && isItemDeleted(e)) {
       const discard = [cur.uploadedPath, ...(op.cleanup ?? [])].filter((x): x is string => !!x);
       await api.removePhotos(discard).catch(() => {});
       return { done: true, rejected: 'deleted', discard };
     }
-    return { done: false, op: { ...cur, attempts: cur.attempts + 1, lastError: msg(e) } };
+    const net = isNetworkError(e);
+    return { done: false, op: { ...cur, attempts: cur.attempts + 1, serverFailures: (cur.serverFailures ?? 0) + (net ? 0 : 1), lastError: msg(e) } };
   }
+}
+
+/** After this many failed attempts a pending change is shown as stuck, with a way to discard it. */
+export const STUCK_AFTER = 5;
+export const isStuck = (op: SyncOp) => (op.serverFailures ?? 0) >= STUCK_AFTER;
+/** Connectivity problems heal by themselves and must never count towards "stuck". */
+export const isNetworkError = (e: unknown) => /fetch failed|failed to fetch|network|load failed|timed? ?out|offline|econn|enotfound|aborted/i.test(e instanceof Error ? e.message : String(e));
+
+/** A pull that began with `started` may only advance the cursor if nobody changed it meanwhile (e.g. a discard cleared it). */
+export const mergeCursor = (current: string | undefined, pulled: string | undefined, started: string | undefined) => (current === started ? pulled : current);
+export const stuckIds = (pending: Record<string, SyncOp>) => Object.keys(pending).filter((id) => isStuck(pending[id]));
+
+/** Failure streak -> retry delay. A return to the foreground resets it so the retry is immediate, not after the 60s backoff. */
+export class RetryTracker {
+  streak = 0;
+  recordRun(failed: boolean) { this.streak = failed ? this.streak + 1 : 0; }
+  reset() { this.streak = 0; }
+  delayMs(initial = 300) { return this.streak > 0 ? backoffMs(this.streak) : initial; }
 }
 
 /** Retry delay: 2s, 4s, ... capped at 60s. */
 export const backoffMs = (attempts: number) => Math.min(60000, 2000 * 2 ** Math.max(0, attempts - 1));
 
-export const startCursor = (cursor?: string): string | undefined =>
-  cursor ? new Date(Date.parse(cursor) - PULL_OVERLAP_MS).toISOString() : undefined;
+/** A missing or corrupt cursor means a full pull (never throws). */
+export const startCursor = (cursor?: string): string | undefined => {
+  const t = cursor ? Date.parse(cursor) : NaN;
+  return Number.isFinite(t) ? new Date(t - PULL_OVERLAP_MS).toISOString() : undefined;
+};
 
 /** Fetch every change since the cursor (with a small overlap, merge is idempotent). */
 export async function pullAll(api: CloudApi, cursor?: string): Promise<{ rows: RemoteRow[]; cursor?: string }> {
@@ -131,7 +158,8 @@ export async function pullAll(api: CloudApi, cursor?: string): Promise<{ rows: R
     if (page.length < PAGE) break;
     after = page[page.length - 1].updated_at;
   }
-  const newest = rows.reduce<string | undefined>((m, r) => (!m || r.updated_at > m ? r.updated_at : m), cursor);
+  const valid = cursor && Number.isFinite(Date.parse(cursor)) ? cursor : undefined;
+  const newest = rows.reduce<string | undefined>((m, r) => (!m || r.updated_at > m ? r.updated_at : m), valid);
   return { rows, cursor: newest };
 }
 
@@ -153,13 +181,30 @@ export interface SyncSlice {
   conflicts: StaleEdit[];
   /** object paths waiting to be removed (persisted in SyncState.discard) */
   discard: string[];
+  /** pull cursor; only set/cleared by applyDiscardPending (undefined = full pull) */
+  cursor?: string;
 }
 
 const addConflict = (list: StaleEdit[], c: StaleEdit) => [...list.filter((x) => x.id !== c.id), c];
 
 /** Apply the outcome of pushing one op. Pure, so both the app and the tests use the same rules. */
 export function applyFlushResult(s: SyncSlice, id: string, sent: SyncOp, res: FlushResult, now: string): SyncSlice {
-  if (s.pending[id] !== sent) return s; // edited again while sending: the newer op will run next
+  if (s.pending[id] !== sent) {
+    // Edited again (or discarded) while sending: the newer op runs next. An object this attempt uploaded that the newer op
+    // will not reuse must not be orphaned, but the row may already point at it, so it is never removed right away while
+    // an op is pending: it joins that op's cleanup (removed after its write). With no op pending, only a FAILED attempt's
+    // object is unreferenced and removable; after a successful write it is the live photo and stays.
+    const uploaded = res.done ? ('rejected' in res ? undefined : res.uploaded) : res.op.uploadedPath;
+    const now2 = s.pending[id];
+    if (!uploaded) return s;
+    if (now2) {
+      if (now2.kind === 'upsert' && !!sent.photoId && now2.photoId === sent.photoId) return s;
+      if ((now2.cleanup ?? []).includes(uploaded)) return s;
+      return { ...s, pending: { ...s.pending, [id]: { ...now2, cleanup: [...(now2.cleanup ?? []), uploaded] } } };
+    }
+    if (res.done || s.discard.includes(uploaded)) return s;
+    return { ...s, discard: [...s.discard, uploaded] };
+  }
   const pending = { ...s.pending };
   if (!res.done) { pending[id] = res.op; return { ...s, pending }; }
   delete pending[id];
@@ -211,4 +256,41 @@ export function applyRestoreStale(s: SyncSlice, id: string, newItemId: string, n
     conflicts: s.conflicts.filter((x) => x.id !== id),
     pending: { ...s.pending, [fresh.id]: planSave(undefined, fresh, undefined, newPhotoId) },
   };
+}
+
+/**
+ * Give up on a stuck change: the op is dropped, its uploaded objects are deliberately NOT removed (see below), the local copy is removed
+ * and the cursor is cleared so the next pull restores the cloud version (an edit/delete reverts; a never-synced item is lost).
+ */
+export function applyDiscardPending(s: SyncSlice, ids: string[]): SyncSlice {
+  const pending = { ...s.pending };
+  const discard = [...s.discard];
+  let items = s.items;
+  let hit = false;
+  for (const id of ids) {
+    const op = pending[id];
+    if (!op) continue;
+    hit = true;
+    // Never release objects here: uploadedPath/cleanup may be the photo a committed row (or an in-flight retry) already
+    // references. A possibly orphaned object is the lesser harm (server sweep, known limit); a deleted live photo is data loss.
+    delete pending[id];
+    items = items.filter((i) => i.id !== id);
+  }
+  if (!hit) return s;
+  return { ...s, items, pending, discard: [...new Set(discard)], cursor: undefined };
+}
+
+/** Local photo files referenced by items, rejected edits and unsent uploads. */
+export function referencedLocalUris(s: { items: Item[]; conflicts: StaleEdit[]; pending: Record<string, SyncOp> }): Set<string> {
+  const out = new Set<string>();
+  for (const i of s.items) if (i.photoUri) out.add(i.photoUri);
+  for (const c of s.conflicts) if (c.item.photoUri) out.add(c.item.photoUri);
+  for (const o of Object.values(s.pending)) if (o.photoLocalUri) out.add(o.photoLocalUri);
+  return out;
+}
+
+/** Files that were referenced before and are not any more: safe to delete (shared references are checked). */
+export function orphanedLocalUris(prev: { items: Item[]; conflicts: StaleEdit[]; pending: Record<string, SyncOp> }, next: { items: Item[]; conflicts: StaleEdit[]; pending: Record<string, SyncOp> }): string[] {
+  const keep = referencedLocalUris(next);
+  return [...referencedLocalUris(prev)].filter((u) => !keep.has(u));
 }

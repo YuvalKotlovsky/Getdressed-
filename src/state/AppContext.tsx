@@ -2,14 +2,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState } from 'react-native';
 import type { Settings, AppData, CalEvent, Choice, DayPlan, Item, ModeData, Occasion, StaleEdit, Weather } from '../types';
 import { cityById, fetchForecast, makeWeatherSource, type City, type Forecast } from '../weather/weather';
-import { clearAccountCache, loadData, readPhotoBytes, saveData } from '../storage/persist';
+import { clearAccountCache, deleteLocalPhoto, loadData, readPhotoBytes, saveData } from '../storage/persist';
 import { CompositeCalendarProvider, ManualCalendarProvider, type CalendarProvider } from '../calendar/provider';
 import { NativeCalendarProvider, nativeCalendarSupported } from '../calendar/native';
 import { buildWeek } from '../logic/week';
 import { choiceKey } from '../logic/recommend';
 import { emptyAppData } from '../cloud/scope';
 import { getSupabase, supabaseApi } from '../cloud/client';
-import { applyFlushResult, applyPull, applyRestoreStale, backoffMs, flushOp, planDelete, planSave, pullAll, type CloudApi, type FlushResult } from '../cloud/engine';
+import { RetryTracker, applyDiscardPending, mergeCursor, referencedLocalUris, applyFlushResult, applyPull, applyRestoreStale, flushOp, orphanedLocalUris, planDelete, planSave, pullAll, stuckIds, type CloudApi, type FlushResult } from '../cloud/engine';
 import { newUuid } from '../cloud/uuid';
 import { createPhotoUrlCache } from '../cloud/photoUrls';
 import { useAuth } from '../auth/AuthContext';
@@ -50,6 +50,12 @@ interface Ctx {
   restoreStaleEdit(id: string): void;
   dismissStaleEdit(id: string): void;
   retrySync(): void;
+  /** ids whose change keeps failing (shown with a way out) */
+  stuckIds: string[];
+  /** how many of them never reached the cloud (discarding loses them) */
+  stuckNew: number;
+  /** give up on the stuck changes: the cloud version comes back on the next sync */
+  discardStuck(): void;
   /** signed URL (1h, cached in memory) or local copy for an item's photo */
   resolvePhoto(item: Item, forceFresh?: boolean): Promise<string | undefined>;
   /** wipes this account's cache from the device, then signs out */
@@ -82,7 +88,8 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   const wiped = useRef(false);
   const cacheUnreadable = useRef(false);
   const flushing = useRef(false);
-  const failStreak = useRef(0);
+  const retry = useRef(new RetryTracker());
+  const lastSaved = useRef<AppData | null>(null);
   const rerun = useRef(false);
   const alive = useRef(true);
   const photoUrls = useMemo(() => (api ? createPhotoUrlCache((p, ttl) => api.signedUrl(p, ttl)) : null), [api]);
@@ -91,7 +98,18 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   useEffect(() => { loadData(userId).then(({ data: d, readFailed }) => { if (!alive.current) return; if (readFailed) { cacheUnreadable.current = true; setLocalSaveFailed(true); } setAll(d); setReady(true); }); }, [userId]);
   useEffect(() => {
     if (!ready || wiped.current || cacheUnreadable.current) return; // never overwrite a cache we could not read
-    saveData(all).then((ok) => { if (alive.current) setLocalSaveFailed(!ok); });
+    const prev = lastSaved.current;
+    saveData(all).then((ok) => {
+      if (alive.current) setLocalSaveFailed(!ok);
+      if (!ok || wiped.current) return;
+      lastSaved.current = all;
+      // Delete local photo copies nothing references any more, only AFTER the state that dropped them is stored
+      // (a crash in between leaves an orphan file, never a missing one) and re-checked against the live state.
+      if (!prev) return;
+      const slice = (a: AppData) => ({ items: a.data.items, conflicts: a.conflicts, pending: a.sync.pending });
+      const live = referencedLocalUris(slice(allRef.current));
+      for (const u of orphanedLocalUris(slice(prev), slice(all))) if (!live.has(u)) deleteLocalPhoto(u);
+    });
   }, [all, ready]);
 
   const data = all.data;
@@ -118,18 +136,21 @@ export function AppProvider({ userId, email, children }: { userId: string; email
         const res: FlushResult = await flushOp(api, userId, id, op, item, readPhotoBytes);
         if (!alive.current || wiped.current) return;
         setAll((a) => {
-          if (a.sync.pending[id] !== op) { rerun.current = true; return a; } // edited again while sending: run once more (idempotent)
+          if (a.sync.pending[id] !== op) rerun.current = true; // edited again while sending: run once more (idempotent)
           const s = applyFlushResult({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, id, op, res, new Date().toISOString());
-          return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending }, conflicts: s.conflicts };
+          if (s.discard.length > (a.sync.discard ?? []).length) rerun.current = true;
+          return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, discard: s.discard }, conflicts: s.conflicts };
         });
         if (!res.done) failed = true;
       }
-      const { rows, cursor } = await pullAll(api, allRef.current.sync.cursor);
+      const cursorAtStart = allRef.current.sync.cursor;
+      const { rows, cursor } = await pullAll(api, cursorAtStart);
       if (!alive.current || wiped.current) return;
       setAll((a) => {
         const s = applyPull({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, rows, new Date().toISOString());
-        if (s.discard.length) rerun.current = true; // removed at the start of the next run
-        return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, cursor, discard: s.discard }, conflicts: s.conflicts };
+        if (s.discard.length > (a.sync.discard ?? []).length) rerun.current = true; // new objects to remove: at the start of the next run
+        // a discard may have cleared the cursor while this pull was running: keep the full pull
+        return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, cursor: mergeCursor(a.sync.cursor, cursor, cursorAtStart), discard: s.discard }, conflicts: s.conflicts };
       });
       setOffline(false);
     } catch {
@@ -137,7 +158,7 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       if (alive.current) setOffline(true);
     } finally {
       flushing.current = false;
-      failStreak.current = failed ? failStreak.current + 1 : 0;
+      retry.current.recordRun(failed);
       const again = rerun.current; rerun.current = false;
       if (alive.current) { setSyncing(false); if (failed || again) setSyncTick((t) => t + 1); }
     }
@@ -146,7 +167,7 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   // Start on load, after local changes, and (with backoff) while anything is still unsent.
   useEffect(() => {
     if (!ready || !api) return;
-    const t = setTimeout(() => { flush(); }, failStreak.current > 0 ? backoffMs(failStreak.current) : 300);
+    const t = setTimeout(() => { flush(); }, retry.current.delayMs());
     return () => clearTimeout(t);
   }, [ready, api, flush, pendingKey, tick, syncTick]);
 
@@ -184,7 +205,7 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   }, [ready, provider, data, tick, weatherSource]);
 
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') setTick((t) => t + 1); });
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') { retry.current.reset(); setTick((t) => t + 1); setSyncTick((t) => t + 1); } });
     return () => sub.remove();
   }, []);
 
@@ -241,7 +262,13 @@ export function AppProvider({ userId, email, children }: { userId: string; email
       const s = applyRestoreStale({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, id, newUuid(), newUuid);
       return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending }, conflicts: s.conflicts };
     }),
-    retrySync: () => { flush(); },
+    retrySync: () => { retry.current.reset(); flush(); },
+    stuckIds: stuckIds(all.sync.pending),
+    stuckNew: stuckIds(all.sync.pending).filter((id) => all.sync.pending[id].created).length,
+    discardStuck: () => setAll((a) => {
+      const s = applyDiscardPending({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, stuckIds(a.sync.pending));
+      return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, discard: s.discard, cursor: s.cursor } };
+    }),
     signOutAccount: async () => {
       wiped.current = true;
       await clearAccountCache(allRef.current);
