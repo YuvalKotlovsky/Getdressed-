@@ -46,3 +46,18 @@ Next tasks, in order:
 6. **Track B:** waiting for the owner's photos + judgments (see `experiments/outfit-ranker/docs/FEASIBILITY.md`, "First annotation session"); PR #10 stays draft.
 
 Owner actions (none block the next code task): annotation session; confirm consent wording; final bundle id, EAS and store accounts; Google OAuth project; Gemini dev key + 5 photos only if the paused pilot should resume.
+
+## Checkpoint 2026-11-30 (resume here)
+Merged since the last checkpoint: #15 native build prep (A5 part 1), #16 removal of an accidentally merged `node_modules` symlink, #17 feedback/preference model (A3, pure logic, consent-gated export; reviewer blocker on consent timestamps fixed), #18 A1b (foreground retry, stuck-op discard, local photo cleanup, delete-vs-upload race; two review rounds, the second found that discard must never delete storage objects: fixed). `main` = `08da611`.
+
+**BLOCKED (owner): both Supabase projects are paused (`INACTIVE`).** `wearmyweek-dev` (`lenqqdflencoxgpcdlrg`) and `wearmyweek-staging` (`osjbyvfzrmnjoshkkwxz`) no longer resolve in DNS (free-plan inactivity pause). The CLI has no restore command. Action: restore both in the Supabase dashboard (Project > Restore), then tell me. Until then NOTHING can be applied or verified live: no migration to dev/staging, no `verify:rls`, no staging deploy that can be checked.
+
+Open PRs: #19 `user_records` migration + sync design (independently reviewed, fixes applied; migration NOT applied anywhere; keep open until applied to dev and the two SQL tests pass), #10 model experiment (draft), #8 photo analysis (draft), #4 native prep (stale draft, mostly superseded by #15).
+
+Next tasks, in order:
+1. After the projects are restored: confirm the target ref, apply `20261201000000_user_records.sql` to dev, run `supabase/tests/rls_policies.sql` and `user_records_triggers.sql` (success = the ERROR text `USER_RECORDS TRIGGER CHECKS PASSED`), extend `verify:rls` for user_records (B cannot read/write A, anon denied, unverified denied), merge #19; later staging, then a staging web deploy of `main` (record PR, SHA, checks, run id).
+2. **A2 client implementation** (simulated tests need no live project): extend `SyncState` with `records`, write the migration algorithm of `docs/PLAN_SYNC_DESIGN.md` section 4 (server row wins; required test: stale second device migrates after the first has edited), wire the ranker (`rules-1`) through `week.ts`/`AppProvider`, store `Outfit.rankerVersion` on saved choices.
+3. A3 wiring: feedback log in `AppData` + sync kind `feedback` (needs a small migration), consent screen (owner must confirm the Hebrew wording and the revocation semantics).
+4. A5 part 2 (needs owner approval for the packages): `expo-secure-store` session storage, `expo-linking` + native deep-link handling for `wearmyweek://auth/callback`, add that redirect URL to every Supabase project, final bundle id.
+5. A4 imports behind auth (after PR #8 is accepted), A6 account deletion and recovery.
+6. Track B waits for the owner's photos and judgments.
