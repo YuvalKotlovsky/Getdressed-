@@ -377,7 +377,7 @@ test('A1b-2: a missing local photo file makes the op stuck at once; it stays pen
   assert.equal(objects.size, 0);
 });
 
-test('A1b-2: a server that keeps rejecting becomes stuck after STUCK_AFTER attempts; discarding an upsert releases its uploaded object, a delete op keeps the live photo', async () => {
+test('A1b-2: a server that keeps rejecting becomes stuck after STUCK_AFTER attempts; discarding never releases objects (a committed row or in-flight retry may reference them)', async () => {
   const { api, f } = fake();
   f.failUpsert = 99;
   const it = item({ photoUri: 'file:///a.jpg' });
@@ -389,7 +389,7 @@ test('A1b-2: a server that keeps rejecting becomes stuck after STUCK_AFTER attem
   }
   assert.ok(isStuck(op));
   const s = { items: [it], pending: { [ITEM_ID]: op }, conflicts: [], discard: [] as string[] };
-  assert.deepEqual(applyDiscardPending(s, [ITEM_ID]).discard, [photoObjectPath(UID, ITEM_ID, 'ph1')]);
+  assert.deepEqual(applyDiscardPending(s, [ITEM_ID]).discard, []); // review: a discard must never delete a possibly live object
   const del = planDelete(item({ photoPath: 'live/path.jpg' }), undefined);
   assert.deepEqual(applyDiscardPending({ items: [], pending: { [ITEM_ID]: { ...del, attempts: 9 } }, conflicts: [], discard: [] }, [ITEM_ID]).discard, []);
 });

@@ -35,7 +35,7 @@ export async function clearAccountCache(d: AppData): Promise<void> {
 /** Remove one local photo copy (native file only; best effort). */
 export function deleteLocalPhoto(uri: string): void {
   if (Platform.OS === 'web' || !uri.startsWith('file:')) return;
-  if (!uri.startsWith(Paths.document.uri)) return; // only copies this app made (never a picked/original file)
+  if (!uri.startsWith(Paths.document.uri) || uri.includes('..')) return; // only copies this app made (never a picked/original file)
   try { new File(uri).delete(); } catch {}
 }
 

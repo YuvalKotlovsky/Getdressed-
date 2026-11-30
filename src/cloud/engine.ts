@@ -259,7 +259,7 @@ export function applyRestoreStale(s: SyncSlice, id: string, newItemId: string, n
 }
 
 /**
- * Give up on a stuck change: the op is dropped, its uploaded objects are queued for removal, the local copy is removed
+ * Give up on a stuck change: the op is dropped, its uploaded objects are deliberately NOT removed (see below), the local copy is removed
  * and the cursor is cleared so the next pull restores the cloud version (an edit/delete reverts; a never-synced item is lost).
  */
 export function applyDiscardPending(s: SyncSlice, ids: string[]): SyncSlice {
@@ -271,8 +271,8 @@ export function applyDiscardPending(s: SyncSlice, ids: string[]): SyncSlice {
     const op = pending[id];
     if (!op) continue;
     hit = true;
-    // a delete op's cleanup holds the item's live cloud photo, which the restore needs: only upserts release objects
-    if (op.kind === 'upsert') discard.push(...[op.uploadedPath, ...(op.cleanup ?? [])].filter((x): x is string => !!x));
+    // Never release objects here: uploadedPath/cleanup may be the photo a committed row (or an in-flight retry) already
+    // references. A possibly orphaned object is the lesser harm (server sweep, known limit); a deleted live photo is data loss.
     delete pending[id];
     items = items.filter((i) => i.id !== id);
   }
