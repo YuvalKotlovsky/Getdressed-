@@ -72,6 +72,8 @@ begin
   -- INSERT .. ON CONFLICT fires this trigger before the conflict is found: an existing key is an update, not growth
   if not exists (select 1 from public.user_records
                  where user_id = new.user_id and kind = new.kind and key = new.key) then
+    -- serialise per user so parallel inserts cannot overshoot the cap
+    perform pg_advisory_xact_lock(hashtextextended(new.user_id::text, 0));
     select count(*) into n from public.user_records where user_id = new.user_id;
   else
     n := 0;
@@ -83,7 +85,7 @@ begin
   new.version    := 1;
   new.created_at := now_ts;
   new.updated_at := now_ts;
-  new.edited_at  := least(coalesce(new.edited_at, now_ts), now_ts + interval '5 minutes');
+  new.edited_at  := least(coalesce(new.edited_at, now_ts), now_ts + interval '60 seconds');
   return new;
 end;
 $$;
@@ -97,9 +99,14 @@ as $$
 declare
   now_ts timestamptz := clock_timestamp();
 begin
-  new.edited_at := least(coalesce(new.edited_at, now_ts), now_ts + interval '5 minutes');
+  new.edited_at := least(coalesce(new.edited_at, now_ts), now_ts + interval '60 seconds');
   if new.edited_at < old.edited_at then
     return null; -- stale write: keep the stored row untouched (no error; the client learns from the next pull)
+  end if;
+  -- a worn choice is never lost to a later edit that does not know about it (unless the record is deleted)
+  if old.kind = 'choice' and old.deleted_at is null and new.deleted_at is null
+     and old.data ->> 'worn' = 'true' and coalesce(new.data ->> 'worn', 'false') <> 'true' then
+    new.data := new.data || '{"worn": true}'::jsonb;
   end if;
   new.created_at := old.created_at;
   new.version    := old.version + 1;
@@ -132,6 +139,7 @@ create trigger user_records_b_before_update
 -- ---------------------------------------------------------------------------
 revoke all on table public.user_records from public;
 revoke all on table public.user_records from anon;
+revoke all on table public.user_records from authenticated;
 grant select, insert, update on table public.user_records to authenticated;
 
 -- ---------------------------------------------------------------------------
