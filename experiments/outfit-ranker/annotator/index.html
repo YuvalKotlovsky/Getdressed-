@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outfit annotator</title>
+<style>
+:root{--bg:#faf7f2;--card:#fff;--ink:#222;--mute:#777;--line:#e4ddd0;--acc:#2f5d50;--warn:#b25b00;--bad:#b3261e;--sel:#dff0ea}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:8px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0 16px 0 0}
+.tab{border:0;background:none;padding:8px 14px;border-radius:8px;cursor:pointer;font-size:15px;color:var(--mute)}
+.tab.on{background:var(--acc);color:#fff}
+main{padding:16px;max-width:1200px;margin:0 auto}
+button,select,input,textarea{font:inherit}
+button{cursor:pointer}
+.btn{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px}
+.btn:hover{border-color:var(--acc)}
+.btn.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+.btn.danger{color:var(--bad)}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--mute);background:var(--card)}
+.drop.over{border-color:var(--acc);background:var(--sel)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-top:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.card img{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:6px;background:#eee}
+.card.unconf{border-color:var(--warn)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.warn{color:var(--warn)}.bad{color:var(--bad)}.mute{color:var(--mute)}.ok{color:var(--acc)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:800px){.two{grid-template-columns:1fr}}
+.outfit{min-height:120px;border:2px solid var(--line);border-radius:12px;padding:8px;background:var(--card)}
+.outfit.active{border-color:var(--acc);background:var(--sel)}
+.outfit .items{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.thumb{position:relative;width:84px}
+.thumb img{width:84px;height:84px;object-fit:cover;border-radius:6px;display:block;background:#eee}
+.thumb .x{position:absolute;top:2px;right:2px;border:0;background:rgba(0,0,0,.6);color:#fff;border-radius:50%;width:20px;height:20px;line-height:18px;padding:0}
+.thumb small{display:block;font-size:11px;color:var(--mute);text-align:center}
+.picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px;max-height:340px;overflow:auto;padding:4px}
+.pick{border:2px solid transparent;border-radius:8px;padding:2px;background:none;text-align:center}
+.pick img{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:6px;display:block;background:#eee}
+.pick.inA{border-color:#2f5d50}.pick.inB{border-color:#b25b00}.pick.inAB{border-image:linear-gradient(90deg,#2f5d50,#b25b00) 1}
+.pick.unconf{opacity:.6}
+.pick small{font-size:11px;color:var(--mute)}
+.choices{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}
+@media(max-width:700px){.choices{grid-template-columns:1fr 1fr}}
+.choices .btn{padding:16px 8px;font-size:17px;font-weight:600}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);border-radius:999px;padding:3px 10px;background:var(--card);user-select:none;cursor:pointer;font-size:13px}
+.chip input{display:none}.chip.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.msg{padding:8px 12px;border-radius:8px;margin:8px 0;background:#fff4e5;border:1px solid #f0cf9a}
+.msg.err{background:#fdecea;border-color:#f3b3ae}
+.msg.good{background:#e8f5ee;border-color:#a9d6bf}
+.hist{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start}
+.hist.del{opacity:.5}
+.sbs{display:flex;gap:16px;flex-wrap:wrap}
+.sbs .col{display:flex;flex-direction:column;gap:4px}
+.mini{display:flex;gap:4px;flex-wrap:wrap}
+.mini img,.mini span.noimg{width:54px;height:54px;object-fit:cover;border-radius:5px;background:#eee;font-size:9px;display:inline-block;overflow:hidden}
+.win{outline:3px solid var(--acc);outline-offset:2px;border-radius:6px;padding:2px}
+table{border-collapse:collapse}td,th{padding:2px 10px 2px 0;text-align:left}
+input[type=text],select,textarea{border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:#fff}
+textarea{width:100%}
+</style>
+</head>
+<body>
+<header>
+  <h1>Outfit annotator</h1>
+  <button class="tab on" data-tab="garments">Garments</button>
+  <button class="tab" data-tab="compare">Compare</button>
+  <button class="tab" data-tab="history">History</button>
+  <span id="status" class="mute" style="margin-left:auto"></span>
+</header>
+<main>
+  <div id="banner"></div>
+  <section id="t-garments"></section>
+  <section id="t-compare" hidden></section>
+  <section id="t-history" hidden></section>
+</main>
+<script>
+"use strict";
+const CATS=["top","bottom","dress","shoes","outerwear","activewear"];
+const OCCS=["work","evening","casual","workout","formal"];
+const BANDS=["hot","mild","cold"];
+const REASONS=["colors_match","colors_clash","formality_match","formality_mismatch","weather_suitable","weather_unsuitable","style_match","style_mismatch","proportions","comfort","too_plain","too_busy","other"];
+const CHOICE_LABEL={a:"Prefer A",b:"Prefer B",tie:"Equally good",neither:"Neither suitable"};
+let S={garments:[],judgments:[]}, META={}, TAB="garments";
+const cmp={occasion:"casual",band:"mild",rain:false,source:"editorial",name:"",A:[],B:[],active:"A",reasons:new Set(),note:"",filter:"all",pool:"all",saved:0,msg:null};
+const hist={occ:"all",choice:"all",showDeleted:false,edit:null};
+const gUI={onlyUnconf:false,log:[],pool:""};
+
+function rc(root,...kids){ root.replaceChildren(...kids.flat().filter(c=>c!=null&&c!==false)); }
+function h(tag,attrs,...kids){
+  const e=document.createElement(tag);
+  for(const[k,v] of Object.entries(attrs||{})){
+    if(k==="class")e.className=v; else if(k.startsWith("on"))e.addEventListener(k.slice(2),v);
+    else if(v===true)e.setAttribute(k,""); else if(v!==false&&v!=null)e.setAttribute(k,v);
+  }
+  for(const c of kids.flat()){ if(c==null||c===false)continue; e.append(c.nodeType?c:document.createTextNode(String(c))); }
+  return e;
+}
+async function api(method,url,body,headers){
+  const opt={method,headers:Object.assign({},headers||{})};
+  if(body instanceof Blob){opt.body=body;}
+  else if(body!==undefined){opt.body=JSON.stringify(body);opt.headers["Content-Type"]="application/json";}
+  let r; try{r=await fetch(url,opt);}catch(e){throw {status:0,error:"Server not reachable"};}
+  let j={}; try{j=await r.json();}catch(e){}
+  if(!r.ok) throw Object.assign({status:r.status,error:"Request failed ("+r.status+")"},j);
+  return j;
+}
+async function load(){
+  const j=await api("GET","/api/state"); S=j.state; META=j.meta;
+  document.getElementById("status").textContent="image backend: "+META.image_backend;
+  const b=document.getElementById("banner"); b.replaceChildren();
+  if(META.message) b.append(h("div",{class:"msg"},META.message));
+  if(META.image_backend==="none") b.append(h("div",{class:"msg"},"No Pillow or sips found: only JPEG files can be imported (stored as-is, no dhash)."));
+  render();
+}
+const gById=id=>S.garments.find(g=>g.id===id);
+function ham(a,b){ let x=BigInt("0x"+a)^BigInt("0x"+b),n=0; while(x){n+=Number(x&1n);x>>=1n;} return n; }
+function similar(g){ if(!g.dhash)return[]; return S.garments.filter(o=>o.id!==g.id&&o.dhash&&ham(o.dhash,g.dhash)<=6); }
+function img(g,cls){ return h("img",{src:"/photos/"+g.id+".jpg",alt:"",loading:"lazy",class:cls}); }
+function activeJ(){ return S.judgments.filter(j=>!j.deleted); }
+function decisive(){ return activeJ().filter(j=>j.choice==="a"||j.choice==="b").length; }
+
+function showTab(t){
+  TAB=t;
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.tab===t));
+  for(const n of ["garments","compare","history"]) document.getElementById("t-"+n).hidden=(n!==t);
+  render();
+}
+document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>showTab(b.dataset.tab)));
+function render(){ ({garments:renderGarments,compare:renderCompare,history:renderHistory})[TAB](); }
+
+/* ---------------- Garments ---------------- */
+async function importFiles(files){
+  gUI.log=[];
+  for(const f of files){
+    try{
+      const r=await api("POST","/api/garments",f,{"Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(f.name),"X-Pool":gUI.pool});
+      let t="Imported "+f.name; let cls="good";
+      if(r.warnings.length){t+=" (WARNING: looks similar to "+r.warnings.length+" existing photo(s))";cls="";}
+      if(r.notes.length)t+=" "+r.notes.join(" ");
+      gUI.log.push([cls,t]);
+    }catch(e){
+      gUI.log.push(["err",(e.status===409?"Refused duplicate ":"Failed ")+f.name+": "+e.error]);
+    }
+  }
+  await load();
+}
+function renderGarments(){
+  const root=document.getElementById("t-garments");
+  const unconf=S.garments.filter(g=>!g.category_confirmed).length;
+  const input=h("input",{type:"file",accept:"image/*",multiple:true,hidden:true,onchange:e=>{importFiles([...e.target.files]);e.target.value="";}});
+  const drop=h("div",{class:"drop",ondragover:e=>{e.preventDefault();drop.classList.add("over");},ondragleave:()=>drop.classList.remove("over"),
+    ondrop:e=>{e.preventDefault();drop.classList.remove("over");importFiles([...e.dataTransfer.files]);}},
+    "Drag photos here or ",h("button",{class:"btn",onclick:()=>input.click()},"choose files"),input,
+    h("div",{class:"mute"},"Photos are normalised to JPEG (longer edge max 1400 px) and stored only in your local data directory."));
+  const list=S.garments.filter(g=>!gUI.onlyUnconf||!g.category_confirmed);
+  rc(root,drop,
+    ...gUI.log.map(([c,t])=>h("div",{class:"msg "+c},t)),
+    h("div",{class:"row",style:"margin-top:12px"},
+      h("b",{},S.garments.length+" garments"),
+      unconf?h("span",{class:"warn"},unconf+" unconfirmed (category is a placeholder until you confirm it)"):h("span",{class:"ok"},"all confirmed"),
+      h("label",{},h("input",{type:"checkbox",checked:gUI.onlyUnconf,onchange:e=>{gUI.onlyUnconf=e.target.checked;renderGarments();}})," only unconfirmed"),
+      h("label",{},"New imports go to pool: ",h("input",{type:"text",list:"pools",placeholder:"e.g. set1",value:gUI.pool,oninput:e=>{gUI.pool=e.target.value.trim();}})),
+      h("datalist",{id:"pools"},poolNames().map(p=>h("option",{value:p})))),
+    h("div",{class:"grid"},list.map(garmentCard)));
+}
+function garmentCard(g){
+  const sel=h("select",{onchange:async e=>{ await act(()=>api("PATCH","/api/garments/"+g.id,{category:e.target.value})); }},
+    CATS.map(c=>h("option",{value:c,selected:c===g.category},c)));
+  const sim=similar(g);
+  return h("div",{class:"card"+(g.category_confirmed?"":" unconf")},
+    img(g), sel,
+    h("button",{class:"btn "+(g.category_confirmed?"":"pri"),onclick:()=>act(()=>api("PATCH","/api/garments/"+g.id,{category:sel.value,category_confirmed:!g.category_confirmed}))},
+      g.category_confirmed?"Confirmed (undo)":"Confirm category"),
+    h("input",{type:"text",dir:"auto",list:"pools",placeholder:"pool (mini-wardrobe)",value:g.pool||"",onchange:e=>act(()=>api("PATCH","/api/garments/"+g.id,{pool:e.target.value}))}),
+    h("input",{type:"text",dir:"auto",placeholder:"color (optional)",value:g.color||"",onchange:e=>act(()=>api("PATCH","/api/garments/"+g.id,{color:e.target.value}))}),
+    sim.length?h("div",{class:"warn"},"Similar photo: "+sim.map(s=>s.id.slice(2,6)).join(", ")+" (check for duplicates)"):null,
+    h("button",{class:"btn danger",onclick:async()=>{ if(!confirm("Delete this garment and its photo?"))return; await act(()=>api("DELETE","/api/garments/"+g.id)); }},"Delete"));
+}
+async function act(fn){
+  try{await fn(); await load();}
+  catch(e){ alert(e.error||"Error"); await load().catch(()=>{}); }
+}
+
+/* ---------------- Compare ---------------- */
+function warnsFor(ids){
+  const w=[]; const cats={};
+  for(const id of ids){const g=gById(id); if(!g)continue; cats[g.category]=(cats[g.category]||0)+1;}
+  for(const[c,n] of Object.entries(cats)) if(n>1) w.push(n+" items of category '"+c+"'");
+  if(ids.some(id=>gById(id)&&!gById(id).category_confirmed)) w.push("contains unconfirmed garment(s)");
+  return w;
+}
+function poolNames(){return [...new Set(S.garments.map(g=>g.pool).filter(Boolean))].sort();}
+function toggleIn(side,id){
+  const arr=cmp[side]; const i=arr.indexOf(id);
+  if(i>=0)arr.splice(i,1); else if(arr.length<6)arr.push(id); else cmp.msg=["err","An outfit has at most 6 garments."];
+  renderCompare();
+}
+function randomOutfit(by){
+  const pick=a=>a[Math.floor(Math.random()*a.length)];
+  const out=[];
+  const shoes=by.shoes||[];
+  if(cmp.occasion==="workout"&&(by.activewear||[]).length){
+    const aw=[...by.activewear].sort(()=>Math.random()-.5); out.push(...aw.slice(0,1+Math.floor(Math.random()*2)));
+    if(shoes.length)out.push(pick(shoes));
+  }else if((by.dress||[]).length&&shoes.length&&(!(by.top||[]).length||!(by.bottom||[]).length||Math.random()<.35)){
+    out.push(pick(by.dress),pick(shoes));
+  }else if((by.top||[]).length&&(by.bottom||[]).length&&shoes.length){
+    out.push(pick(by.top),pick(by.bottom),pick(shoes));
+  }else return null;
+  if((by.outerwear||[]).length&&Math.random()<.4)out.push(pick(by.outerwear));
+  return out.map(g=>g.id);
+}
+function randomPair(){
+  const by={}; for(const g of S.garments) if(g.category_confirmed&&(cmp.pool==="all"||g.pool===cmp.pool))(by[g.category]=by[g.category]||[]).push(g);
+  let a=randomOutfit(by),b=null;
+  for(let i=0;i<30&&a;i++){ b=randomOutfit(by); if(b&&[...a].sort().join()!==[...b].sort().join())break; b=null; }
+  if(!a||!b){cmp.msg=["err","Not enough confirmed garments (need e.g. two different top+bottom+shoes or dress+shoes combinations)."];}
+  else{cmp.A=a;cmp.B=b;cmp.msg=["good","Random pair filled in (helper only). You decide."];}
+  renderCompare();
+}
+async function submit(choice){
+  cmp.note=document.getElementById("cmp-note")?document.getElementById("cmp-note").value:cmp.note;
+  const body={annotation_source:cmp.source,outfit_a:cmp.A,outfit_b:cmp.B,occasion:cmp.occasion,
+    weather:{band:cmp.band,rain:cmp.rain},choice,reasons:[...cmp.reasons],note:cmp.note};
+  if(cmp.source==="user_personal")body.annotator_name=cmp.name;
+  try{
+    await api("POST","/api/judgments",body);
+    cmp.saved++; cmp.A=[];cmp.B=[];cmp.active="A";cmp.reasons=new Set();cmp.note="";
+    const pools=new Set([...body.outfit_a,...body.outfit_b].map(id=>(gById(id)||{}).pool||"(none)"));
+    cmp.msg=pools.size>1?["err","Saved: "+CHOICE_LABEL[choice]+". Warning: this comparison mixes pools ("+[...pools].join(", ")+"); it will be dropped from the garment-generalisation test."]:["good","Saved: "+CHOICE_LABEL[choice]];
+    await load();
+  }catch(e){cmp.msg=["err",e.error||"Error"]; renderCompare();}
+}
+function outfitPanel(side){
+  const ids=cmp[side]; const w=warnsFor(ids);
+  return h("div",{class:"outfit"+(cmp.active===side?" active":""),onclick:()=>{cmp.active=side;renderCompare();}},
+    h("b",{},"Outfit "+side),h("span",{class:"mute"}," ("+ids.length+"/6) "+(cmp.active===side?"- clicking garments adds here":"- click to make active")),
+    h("div",{class:"items"},ids.map(id=>{const g=gById(id); if(!g)return null;
+      return h("div",{class:"thumb"},img(g),h("button",{class:"x",title:"remove",onclick:e=>{e.stopPropagation();toggleIn(side,id);}},"x"),h("small",{},g.category));})),
+    w.length?h("div",{class:"warn"},"Note: "+w.join("; ")):null);
+}
+function chipSet(set,onchange){
+  return h("div",{class:"chips"},REASONS.map(r=>{
+    const on=set.has(r);
+    return h("label",{class:"chip"+(on?" on":"")},h("input",{type:"checkbox",checked:on,onchange:e=>{e.target.checked?set.add(r):set.delete(r);onchange();}}),r.replace(/_/g," "));
+  }));
+}
+function renderCompare(){
+  const root=document.getElementById("t-compare");
+  const noteVal=document.getElementById("cmp-note")?document.getElementById("cmp-note").value:cmp.note; cmp.note=noteVal;
+  const sel=(opts,val,on)=>h("select",{onchange:e=>on(e.target.value)},opts.map(o=>h("option",{value:o,selected:o===val},o)));
+  const ctrl=h("div",{class:"panel row"},
+    h("label",{},"Occasion ",sel(OCCS,cmp.occasion,v=>{cmp.occasion=v;})),
+    h("label",{},"Weather ",sel(BANDS,cmp.band,v=>{cmp.band=v;})),
+    h("label",{},h("input",{type:"checkbox",checked:cmp.rain,onchange:e=>{cmp.rain=e.target.checked;}})," rain"),
+    h("label",{},"Pool ",sel(["all",...poolNames()],cmp.pool,v=>{cmp.pool=v;renderCompare();})),
+    h("label",{},"Source ",sel(["editorial","user_personal"],cmp.source,v=>{cmp.source=v;renderCompare();})),
+    cmp.source==="user_personal"?h("input",{type:"text",dir:"auto",placeholder:"annotator name (required)",value:cmp.name,oninput:e=>{cmp.name=e.target.value;}}):null,
+    h("span",{class:"mute",style:"margin-left:auto"},"Saved this session: "+cmp.saved+" | decisive total: "+decisive()));
+  const cats=["all",...CATS];
+  const confirmedOnly=S.garments;
+  const picker=h("div",{class:"picker"},confirmedOnly.filter(g=>(cmp.pool==="all"||g.pool===cmp.pool)&&(cmp.filter==="all"||g.category===cmp.filter)).map(g=>{
+    const a=cmp.A.includes(g.id),b=cmp.B.includes(g.id);
+    return h("button",{class:"pick"+(a&&b?" inAB":a?" inA":b?" inB":"")+(g.category_confirmed?"":" unconf"),title:g.category+(g.color?" / "+g.color:""),
+      onclick:()=>toggleIn(cmp.active,g.id)},img(g),h("small",{},g.category+(g.category_confirmed?"":" ?")));
+  }));
+  const choices=h("div",{class:"choices"},
+    ["a","b","tie","neither"].map((c,i)=>h("button",{class:"btn "+(c==="a"||c==="b"?"pri":""),onclick:()=>submit(c)},(i+1)+". "+CHOICE_LABEL[c])));
+  rc(root,ctrl,
+    cmp.msg?h("div",{class:"msg "+cmp.msg[0]},cmp.msg[1]):null,
+    S.garments.length<2?h("div",{class:"msg"},"Import and confirm some garments first (Garments tab)."):null,
+    h("div",{class:"two"},outfitPanel("A"),outfitPanel("B")),
+    h("div",{class:"panel",style:"margin-top:12px"},
+      h("div",{class:"row"},h("b",{},"Garments"),
+        h("span",{},cats.map(c=>h("button",{class:"btn"+(cmp.filter===c?" pri":""),style:"margin-right:4px",onclick:()=>{cmp.filter=c;renderCompare();}},c))),
+        h("button",{class:"btn",style:"margin-left:auto",title:"Fills A and B with random confirmed garments. You still choose.",onclick:randomPair},"Random pair (helper, you still decide)")),
+      picker),
+    choices,
+    h("div",{class:"panel"},h("div",{class:"mute"},"Reasons (optional)"),chipSet(cmp.reasons,renderCompare),
+      h("textarea",{id:"cmp-note",dir:"auto",rows:2,placeholder:"Note (optional)"},cmp.note)));
+  document.getElementById("cmp-note").value=cmp.note;
+}
+document.addEventListener("keydown",e=>{
+  if(TAB!=="compare"||e.ctrlKey||e.metaKey||e.altKey)return;
+  const t=e.target.tagName; if(t==="INPUT"&&e.target.type==="text"||t==="TEXTAREA"||t==="SELECT")return;
+  const c={"1":"a","2":"b","3":"tie","4":"neither"}[e.key]; if(c){e.preventDefault();submit(c);}
+});
+
+/* ---------------- History ---------------- */
+function miniOutfit(ids,win){
+  return h("div",{class:"mini"+(win?" win":"")},ids.map(id=>{const g=gById(id); return g?img(g):h("span",{class:"noimg",title:id},"removed");}));
+}
+function renderHistory(){
+  const root=document.getElementById("t-history");
+  const act_=activeJ(); const byC={},byO={};
+  for(const j of act_){byC[j.choice]=(byC[j.choice]||0)+1;byO[j.occasion]=(byO[j.occasion]||0)+1;}
+  const dec=decisive();
+  let list=[...S.judgments].reverse().filter(j=>(hist.showDeleted||!j.deleted)&&(hist.occ==="all"||j.occasion===hist.occ)&&(hist.choice==="all"||j.choice===hist.choice));
+  const sel=(opts,val,on)=>h("select",{onchange:e=>on(e.target.value)},opts.map(o=>h("option",{value:o,selected:o===val},o)));
+  rc(root,
+    h("div",{class:"panel"},
+      h("b",{},act_.length+" judgments, "+dec+" decisive (a/b)"),
+      dec<200?h("div",{class:"warn"},"Fewer than ~200 decisive judgments: too few for a meaningful held-out evaluation ("+(200-dec)+" more).") :null,
+      h("table",{},h("tr",{},h("th",{},"Choice"),...["a","b","tie","neither"].map(c=>h("td",{},CHOICE_LABEL[c]+": "+(byC[c]||0)))),
+        h("tr",{},h("th",{},"Occasion"),...OCCS.map(o=>h("td",{},o+": "+(byO[o]||0)))))),
+    h("div",{class:"row",style:"margin-bottom:10px"},
+      h("label",{},"Occasion ",sel(["all",...OCCS],hist.occ,v=>{hist.occ=v;renderHistory();})),
+      h("label",{},"Choice ",sel(["all","a","b","tie","neither"],hist.choice,v=>{hist.choice=v;renderHistory();})),
+      h("label",{},h("input",{type:"checkbox",checked:hist.showDeleted,onchange:e=>{hist.showDeleted=e.target.checked;renderHistory();}})," show deleted")),
+    ...list.map(historyRow));
+  if(!list.length)root.append(h("div",{class:"mute"},"Nothing to show."));
+}
+function historyRow(j){
+  const editing=hist.edit&&hist.edit.id===j.id;
+  const head=h("div",{class:"sbs"},
+    h("div",{class:"col"},h("b",{},"A"),miniOutfit(j.outfit_a,j.choice==="a")),
+    h("div",{class:"col"},h("b",{},"B"),miniOutfit(j.outfit_b,j.choice==="b")));
+  const meta=h("div",{class:"mute"},CHOICE_LABEL[j.choice]+" | "+j.occasion+" | "+j.weather.band+(j.weather.rain?" + rain":"")+" | "+j.annotator_id+" | rev "+j.revision+" | "+j.updated_at.replace("T"," ").slice(0,16)+(j.deleted?" | DELETED":""));
+  let body;
+  if(editing){
+    const e=hist.edit;
+    const sel=(opts,val,on,lab)=>h("select",{onchange:ev=>on(ev.target.value)},opts.map(o=>h("option",{value:o,selected:o===val},lab?lab(o):o)));
+    body=h("div",{class:"panel"},
+      h("div",{class:"row"},
+        h("label",{},"Choice ",sel(["a","b","tie","neither"],e.choice,v=>{e.choice=v;},o=>CHOICE_LABEL[o])),
+        h("label",{},"Occasion ",sel(OCCS,e.occasion,v=>{e.occasion=v;})),
+        h("label",{},"Weather ",sel(BANDS,e.band,v=>{e.band=v;})),
+        h("label",{},h("input",{type:"checkbox",checked:e.rain,onchange:ev=>{e.rain=ev.target.checked;}})," rain")),
+      chipSet(e.reasons,renderHistory),
+      h("textarea",{dir:"auto",rows:2,oninput:ev=>{e.note=ev.target.value;}},e.note),
+      h("div",{class:"row"},
+        h("button",{class:"btn pri",onclick:()=>act(async()=>{await api("PATCH","/api/judgments/"+j.id,{choice:e.choice,occasion:e.occasion,weather:{band:e.band,rain:e.rain},reasons:[...e.reasons],note:e.note});hist.edit=null;})},"Save"),
+        h("button",{class:"btn",onclick:()=>{hist.edit=null;renderHistory();}},"Cancel")));
+  }else{
+    body=h("div",{},meta,j.reasons.length?h("div",{class:"mute"},"Reasons: "+j.reasons.join(", ")):null,j.note?h("div",{dir:"auto"},j.note):null);
+  }
+  return h("div",{class:"panel hist"+(j.deleted?" del":"")},
+    h("div",{},head,body),
+    h("div",{class:"row"},
+      editing?null:h("button",{class:"btn",onclick:()=>{hist.edit={id:j.id,choice:j.choice,occasion:j.occasion,band:j.weather.band,rain:j.weather.rain,reasons:new Set(j.reasons),note:j.note};renderHistory();}},"Edit"),
+      h("button",{class:"btn "+(j.deleted?"":"danger"),onclick:()=>act(()=>api("PATCH","/api/judgments/"+j.id,{deleted:!j.deleted}))},j.deleted?"Undelete":"Delete")));
+}
+
+load().catch(e=>{document.getElementById("banner").append(h("div",{class:"msg err"},e.error||"Cannot load state"));});
+</script>
+</body>
+</html>

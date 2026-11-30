@@ -1,0 +1,8 @@
+# Exact pins. numpy/Pillow/torch are the versions the pipeline was tested with (Python 3.14, macOS arm64);
+# open_clip_torch / huggingface_hub are the latest on PyPI at the time of writing and are NOT exercised by the
+# tests (the real encoder was never run: no weights were downloaded). The lead should confirm them in the venv.
+numpy==2.5.5
+Pillow==13.0.0
+torch==2.15.0
+open_clip_torch==4.2.2
+huggingface_hub==2.5.0

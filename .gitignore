@@ -21,3 +21,15 @@ ios/
 android/
 .DS_Store
 supabase/.temp/
+
+# outfit-ranker experiment: private data and env stay out of Git
+/experiments/outfit-ranker/.venv/
+/experiments/outfit-ranker/data/
+/experiments/outfit-ranker/runs/
+*.npy
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+__pycache__/
