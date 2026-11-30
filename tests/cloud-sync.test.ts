@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ItemDeletedError, applyFlushResult, applyPull, applyRestoreStale, backoffMs, flushOp, mergeRemote, planDelete, planSave, pullAll, photoObjectPath, itemToRemoteData, type CloudApi, type RemoteRow } from '../src/cloud/engine';
+import { ItemDeletedError, RetryTracker, STUCK_AFTER, applyDiscardPending, isStuck, orphanedLocalUris, startCursor, stuckIds, applyFlushResult, applyPull, applyRestoreStale, backoffMs, flushOp, mergeRemote, planDelete, planSave, pullAll, photoObjectPath, itemToRemoteData, type CloudApi, type RemoteRow } from '../src/cloud/engine';
 import { accountKey, emptyAppData, parseStored } from '../src/cloud/scope';
 import { parseCloudConfig } from '../src/cloud/config';
 import { authErrorHe } from '../src/auth/errors';
@@ -343,4 +343,109 @@ test('conflicts and the discard list survive save/reload of the account cache', 
   const back = parseStored(JSON.stringify(d), UID)!;
   assert.equal(back.conflicts[0].item.name, 'x');
   assert.deepEqual(back.sync.discard, ['a/b/c.jpg']);
+});
+
+test('A1b-1: foreground resets the failure streak, so the retry is immediate instead of waiting out the backoff', () => {
+  const t = new RetryTracker();
+  for (let i = 0; i < 8; i++) t.recordRun(true);
+  assert.equal(t.delayMs(), 60000);
+  t.reset(); // app returned to the foreground
+  assert.equal(t.delayMs(), 300);
+  t.recordRun(true);
+  assert.equal(t.delayMs(), 2000);
+  t.recordRun(false);
+  assert.equal(t.delayMs(), 300);
+});
+
+test('A1b-2: a missing local photo file makes the op stuck at once; it stays pending and can be discarded', async () => {
+  const { api, rows, objects } = fake();
+  const it = item({ photoUri: 'file:///gone.jpg' });
+  const op = planSave(undefined, it, undefined, () => 'ph9');
+  const res = await flushOp(api, UID, ITEM_ID, op, it, async () => { throw new Error('photo read failed (404)'); });
+  assert.equal(res.done, false);
+  if (res.done) return;
+  assert.ok(isStuck(res.op));
+  assert.match(res.op.lastError ?? '', /photo_unreadable/);
+  assert.equal(rows.size, 0);
+  const s = { items: [it], pending: { [ITEM_ID]: res.op }, conflicts: [], discard: [] as string[], cursor: '2026-01-01T00:00:00.000Z' };
+  assert.deepEqual(stuckIds(s.pending), [ITEM_ID]);
+  const d = applyDiscardPending(s, [ITEM_ID]);
+  assert.deepEqual(d.pending, {});
+  assert.equal(d.items.length, 0);
+  assert.equal(d.cursor, undefined); // full pull next time restores the cloud version
+  assert.equal(objects.size, 0);
+});
+
+test('A1b-2: a server that keeps rejecting becomes stuck after STUCK_AFTER attempts; discarding an upsert releases its uploaded object, a delete op keeps the live photo', async () => {
+  const { api, f } = fake();
+  f.failUpsert = 99;
+  const it = item({ photoUri: 'file:///a.jpg' });
+  let op = planSave(undefined, it, undefined, () => 'ph1');
+  for (let i = 0; i < STUCK_AFTER; i++) {
+    assert.equal(isStuck(op), false);
+    const r = await flushOp(api, UID, ITEM_ID, op, it, read);
+    assert.equal(r.done, false); if (r.done) return; op = r.op;
+  }
+  assert.ok(isStuck(op));
+  const s = { items: [it], pending: { [ITEM_ID]: op }, conflicts: [], discard: [] as string[] };
+  assert.deepEqual(applyDiscardPending(s, [ITEM_ID]).discard, [photoObjectPath(UID, ITEM_ID, 'ph1')]);
+  const del = planDelete(item({ photoPath: 'live/path.jpg' }), undefined);
+  assert.deepEqual(applyDiscardPending({ items: [], pending: { [ITEM_ID]: { ...del, attempts: 9 } }, conflicts: [], discard: [] }, [ITEM_ID]).discard, []);
+});
+
+test('A1b-3: local photo files are released on delete/replace, but not while a conflict or pending op still references them', () => {
+  const a = item({ photoUri: 'file:///a.jpg' });
+  const prev = { items: [a], conflicts: [] as StaleEdit[], pending: {} as Record<string, SyncOp> };
+  // deleted
+  assert.deepEqual(orphanedLocalUris(prev, { items: [], conflicts: [], pending: {} }), ['file:///a.jpg']);
+  // replaced
+  assert.deepEqual(orphanedLocalUris(prev, { items: [{ ...a, photoUri: 'file:///b.jpg' }], conflicts: [], pending: {} }), ['file:///a.jpg']);
+  // deleted but a rejected edit (conflict) shares the file
+  assert.deepEqual(orphanedLocalUris(prev, { items: [], conflicts: [{ id: 'x', item: a, at: 'n' }], pending: {} }), []);
+  // replaced but an unsent upload still reads the old file
+  assert.deepEqual(orphanedLocalUris(prev, { items: [{ ...a, photoUri: 'file:///b.jpg' }], conflicts: [], pending: { [ITEM_ID]: { kind: 'upsert', attempts: 0, photoLocalUri: 'file:///a.jpg' } } }), []);
+  // unchanged
+  assert.deepEqual(orphanedLocalUris(prev, prev), []);
+});
+
+test('A1b-4: delete racing an in-flight photo upload queues the uploaded object for removal', async () => {
+  const { api, objects } = fake();
+  const it = item({ photoUri: 'file:///a.jpg' });
+  const sent = planSave(undefined, it, undefined, () => 'race');
+  const res = await flushOp(api, UID, ITEM_ID, sent, it, read); // upload + row done, but the user deleted meanwhile
+  assert.equal(res.done, true);
+  const del = planDelete(it, sent); // the delete only knows the old state
+  const before = { items: [], pending: { [ITEM_ID]: del }, conflicts: [], discard: [] as string[] };
+  const after = applyFlushResult(before, ITEM_ID, sent, res, NOW);
+  const path = photoObjectPath(UID, ITEM_ID, 'race');
+  assert.deepEqual(after.discard, [path]);
+  assert.deepEqual(after.pending, before.pending); // the delete still runs
+  assert.ok(objects.has(path));
+  await api.removePhotos(after.discard);
+  assert.equal(objects.has(path), false);
+  // a failed attempt that had uploaded the photo counts too
+  const sent2 = planSave(undefined, it, undefined, () => 'r2');
+  const failed = await flushOp({ ...api, upsertItem: async () => { throw new Error('x'); } }, UID, ITEM_ID, sent2, it, read);
+  assert.equal(failed.done, false);
+  assert.deepEqual(applyFlushResult({ ...before, pending: { [ITEM_ID]: planDelete(it, undefined) } }, ITEM_ID, sent2, failed, NOW).discard, [photoObjectPath(UID, ITEM_ID, 'r2')]);
+});
+
+test('A1b-4b: a newer upsert that reuses the same photo id keeps the object (no discard)', async () => {
+  const it = item({ photoUri: 'file:///a.jpg' });
+  const sent: SyncOp = { kind: 'upsert', attempts: 0, photoId: 'same', photoLocalUri: 'file:///a.jpg' };
+  const newer: SyncOp = { ...sent };
+  const before = { items: [it], pending: { [ITEM_ID]: newer }, conflicts: [], discard: [] as string[] };
+  assert.deepEqual(applyFlushResult(before, ITEM_ID, sent, { done: true, photoPath: 'p', uploaded: 'p' }, NOW).discard, []);
+});
+
+test('startCursor tolerates a corrupt cursor (full pull) and pullAll does not throw or keep it', async () => {
+  assert.equal(startCursor('not a date'), undefined);
+  assert.equal(startCursor(''), undefined);
+  assert.equal(typeof startCursor('2026-01-01T00:00:00.000Z'), 'string');
+  const { api } = fake();
+  await api.upsertItem({ id: ITEM_ID, data: {}, photo_path: null });
+  const r = await pullAll(api, 'garbage');
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.cursor, r.rows[0].updated_at);
+  assert.equal((await pullAll(api, 'garbage')).cursor && Date.parse((await pullAll(api, 'garbage')).cursor!) > 0, true);
 });

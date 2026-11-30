@@ -32,6 +32,12 @@ export async function clearAccountCache(d: AppData): Promise<void> {
   }
 }
 
+/** Remove one local photo copy (native file only; best effort). */
+export function deleteLocalPhoto(uri: string): void {
+  if (Platform.OS === 'web' || !uri.startsWith('file:')) return;
+  try { new File(uri).delete(); } catch {}
+}
+
 /** Raw bytes of a stored photo (file:// on device, data: URI on web) for upload. */
 export async function readPhotoBytes(uri: string): Promise<ArrayBuffer> {
   const r = await fetch(uri);

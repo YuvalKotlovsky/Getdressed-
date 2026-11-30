@@ -12,7 +12,7 @@ function confirm(title: string, body: string, yes: string, onYes: () => void) {
 
 /** Account, cloud-save status and calendar link. Replaces the old demo/mine switch. */
 export function AccountBar() {
-  const { accountEmail, settings, pendingIds, syncing, offline, localSaveFailed, retrySync, signOutAccount, staleEdits, restoreStaleEdit, dismissStaleEdit } = useApp();
+  const { accountEmail, settings, pendingIds, syncing, offline, localSaveFailed, retrySync, signOutAccount, staleEdits, restoreStaleEdit, dismissStaleEdit, stuckIds, discardStuck } = useApp();
   const [cal, setCal] = useState(false);
   const n = pendingIds.length;
   const unsaved = n + staleEdits.length;
@@ -34,6 +34,15 @@ export function AccountBar() {
         </Pressable>
       ) : (
         <Text style={[text(12, '400', theme.muted), { marginTop: 6 }]}>{syncing ? 'מסנכרן…' : offline ? 'אין חיבור לענן. מוצג מה שנשמר במכשיר.' : 'הארון והתמונות שלו נשמרים בחשבון שלכם באחסון ענן פרטי ומסונכרנים בין המכשירים.'}</Text>
+      )}
+      {stuckIds.length > 0 && (
+        <View style={{ marginTop: 8, backgroundColor: theme.warnSoft, borderRadius: 12, padding: 12 }}>
+          <Text style={text(13, '600', theme.warn)}>{stuckIds.length} שינויים לא מצליחים להישמר בענן.</Text>
+          <View style={{ flexDirection: rowDir, gap: 16, marginTop: 8 }}>
+            <Pressable accessibilityRole="button" onPress={retrySync}><Text style={text(13, '600', theme.accent)}>ניסיון חוזר</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => confirm('ביטול השינויים', 'השינויים האלה לא יישמרו, ותוצג הגרסה שבענן. לבטל?', 'ביטול השינויים', discardStuck)}><Text style={text(13, '400', theme.muted)}>ביטול השינויים</Text></Pressable>
+          </View>
+        </View>
       )}
       {staleEdits.map((c) => (
         <View key={c.id} style={{ marginTop: 8, backgroundColor: theme.warnSoft, borderRadius: 12, padding: 12 }}>
