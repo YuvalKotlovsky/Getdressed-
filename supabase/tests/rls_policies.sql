@@ -184,6 +184,83 @@ begin
     end if;
   end loop;
 
+  -- 8. user_records (plan sync): owner-only, verified, no anon, no DELETE, triggers and constraints.
+  if not exists (
+    select 1 from pg_class c join pg_namespace ns on ns.oid = c.relnamespace
+    where ns.nspname = 'public' and c.relname = 'user_records'
+  ) then
+    raise exception 'RLS CHECK FAILED: public.user_records does not exist';
+  end if;
+  foreach cmd_name in array array['select', 'insert', 'update', 'delete'] loop
+    if has_table_privilege('anon', 'public.user_records', cmd_name) then
+      raise exception 'RLS CHECK FAILED: anon has % on public.user_records', upper(cmd_name);
+    end if;
+  end loop;
+  foreach cmd_name in array array['select', 'insert', 'update'] loop
+    if not has_table_privilege('authenticated', 'public.user_records', cmd_name) then
+      raise exception 'RLS CHECK FAILED: authenticated lacks % on public.user_records', upper(cmd_name);
+    end if;
+  end loop;
+  if has_table_privilege('authenticated', 'public.user_records', 'delete') then
+    raise exception 'RLS CHECK FAILED: authenticated can DELETE on public.user_records (tombstones only)';
+  end if;
+  foreach cmd_name in array array['SELECT', 'INSERT', 'UPDATE'] loop
+    select count(*) into n
+    from pg_policies
+    where schemaname = 'public' and tablename = 'user_records'
+      and cmd = cmd_name
+      and roles = array['authenticated']::name[]
+      and coalesce(qual, '') || coalesce(with_check, '') like '%current_user_verified%'
+      and coalesce(qual, '') || coalesce(with_check, '') like '%auth.uid()%';
+    if n < 1 then
+      raise exception 'RLS CHECK FAILED: no authenticated-only % policy with ownership + current_user_verified on public.user_records', cmd_name;
+    end if;
+  end loop;
+  select count(*) into n from pg_policies
+  where schemaname = 'public' and tablename = 'user_records' and cmd in ('DELETE', 'ALL');
+  if n > 0 then
+    raise exception 'RLS CHECK FAILED: public.user_records has a DELETE/ALL policy';
+  end if;
+  select count(*) into n from pg_policies
+  where schemaname = 'public' and tablename = 'user_records'
+    and cmd = 'UPDATE' and qual is not null and with_check is not null;
+  if n < 1 then
+    raise exception 'RLS CHECK FAILED: UPDATE policy on public.user_records needs both USING and WITH CHECK';
+  end if;
+  for r in
+    select x.name
+    from unnest(array[
+      'user_records_kind_allowed', 'user_records_key_length', 'user_records_setting_key',
+      'user_records_data_is_object', 'user_records_data_size'
+    ]) as x(name)
+  loop
+    if not exists (
+      select 1 from pg_constraint
+      where conrelid = 'public.user_records'::regclass and contype = 'c' and conname = r.name
+    ) then
+      raise exception 'RLS CHECK FAILED: check constraint % missing on public.user_records', r.name;
+    end if;
+  end loop;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.user_records'::regclass and contype = 'p'
+  ) then
+    raise exception 'RLS CHECK FAILED: public.user_records has no primary key (user_id, kind, key)';
+  end if;
+  for r in
+    select x.name
+    from unnest(array[
+      'user_records_a_before_insert', 'user_records_a_identity_immutable', 'user_records_b_before_update'
+    ]) as x(name)
+  loop
+    if not exists (
+      select 1 from pg_trigger
+      where tgrelid = 'public.user_records'::regclass and not tgisinternal and tgname = r.name
+    ) then
+      raise exception 'RLS CHECK FAILED: trigger % missing on public.user_records', r.name;
+    end if;
+  end loop;
+
   raise notice 'ALL RLS CATALOG CHECKS PASSED';
 end
 $$;
