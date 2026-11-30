@@ -88,10 +88,16 @@ export function createFeedback(input: Omit<FeedbackRecord, 'schemaVersion' | 'cr
 }
 
 /** total order: createdAt, then id (deterministic on every device) */
-export const compareFeedback = (a: FeedbackRecord, b: FeedbackRecord): number =>
-  a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+export const compareFeedback = (a: FeedbackRecord, b: FeedbackRecord): number => {
+  const ta = Date.parse(a.createdAt), tb = Date.parse(b.createdAt); // offsets and fractions compare by instant, not as strings
+  return ta < tb ? -1 : ta > tb ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+};
 
-const canon = (r: FeedbackRecord) => JSON.stringify(r, Object.keys(r).sort());
+const stable = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(stable).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}`
+  : JSON.stringify(v);
+const canon = (r: FeedbackRecord) => stable(r);
 
 /**
  * MERGE = append-only set union keyed by `id`, returned sorted by (createdAt, id).
@@ -201,7 +207,8 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
  */
 export function exportPersonalJudgments(log: ReadonlyArray<FeedbackRecord>, consent: TrainingConsent | null | undefined, annotator: string): PersonalJudgment[] {
   if (!consent || consent.granted !== true || !consent.version || Number.isNaN(Date.parse(consent.at))) return [];
-  const recs = effectiveFeedback(log).filter((r) => r.context && r.createdAt >= consent.at);
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(annotator)) return []; // an opaque id only: never a name or an email
+  const recs = effectiveFeedback(log).filter((r) => r.context && Date.parse(r.createdAt) >= Date.parse(consent.at));
   const groups = new Map<string, FeedbackRecord[]>();
   for (const r of recs) {
     const k = `${r.dateKey}|${r.entryKey}`;
@@ -222,7 +229,7 @@ export function exportPersonalJudgments(log: ReadonlyArray<FeedbackRecord>, cons
         seen.add(key);
         const h = hash12(`${annotator}|${p.context!.occasion}|${key}`);
         const posIsA = parseInt(h.slice(0, 1), 16) % 2 === 0;
-        const t = p.createdAt > n.createdAt ? p.createdAt : n.createdAt;
+        const t = Date.parse(p.createdAt) > Date.parse(n.createdAt) ? p.createdAt : n.createdAt;
         out.push({
           id: `j_${h}`, schema_version: 1, created_at: t, updated_at: t, revision: 1,
           annotator_id: `user:${annotator}`, annotation_source: 'user_personal',

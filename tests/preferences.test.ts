@@ -59,3 +59,15 @@ test('adjustments: explicit overrides inferred; low evidence ignored', () => {
   const dis = preferenceAdjustments({ explicit: { ...emptyExplicit(), dislikedColors: ['red'] }, inferred: inf(5) }, cand, { occasion: 'work', dressiness: 2 });
   assert.equal(dis, -ADJ.explicitColor); // inferred "likes red" cannot cancel the explicit dislike
 });
+
+test('hostile keys and corrupt weights cannot pollute prototypes or poison a score', async () => {
+  const { inferPreferences, preferenceAdjustments } = await import('../src/logic/preferences');
+  const { mergeFeedback, createFeedback } = await import('../src/logic/feedback');
+  const rec = createFeedback({ id: 'f1', kind: 'worn', dateKey: '2026-12-01', entryKey: 'free', itemIds: ['__proto__'], rankerVersion: 'rules-1', recommendationVersion: 'rec-1', context: { occasion: 'casual', weather: { band: 'mild', rain: false } } } as never, new Date('2026-12-01T08:00:00Z'));
+  const inf = inferPreferences(mergeFeedback([rec]), new Map([['__proto__', { id: '__proto__', color: '__proto__', category: 'top', dressiness: 1 } as never]]), new Date('2026-12-02T00:00:00Z'));
+  assert.equal(({} as Record<string, unknown>).weight, undefined);
+  assert.ok(inf);
+  const bad = { explicit: {}, inferred: { items: { a: { weight: NaN, evidence: 9, inferred: true } }, colors: {} } } as never;
+  const v = preferenceAdjustments(bad, { items: [{ id: 'a', color: 'blue', category: 'top', dressiness: 1 } as never] }, {} as never);
+  assert.ok(Number.isFinite(v));
+});

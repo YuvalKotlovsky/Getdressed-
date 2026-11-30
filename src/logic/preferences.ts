@@ -47,8 +47,8 @@ const decay = (createdAt: string, now: number) => Math.pow(0.5, Math.max(0, now 
  * A replaced_item with reason color/style also counts at color level; reasons weather/comfort/other only item level.
  */
 export function inferPreferences(log: ReadonlyArray<FeedbackRecord>, items: ReadonlyMap<string, Item>, now: Date, resetAt?: string): InferredPreferences {
-  const colors: Record<string, InferredValue> = {};
-  const byItem: Record<string, InferredValue> = {};
+  const colors: Record<string, InferredValue> = Object.create(null); // ids/colors are user data: no prototype keys
+  const byItem: Record<string, InferredValue> = Object.create(null);
   const bump = (map: Record<string, InferredValue>, key: string, w: number) => {
     const v = map[key] ?? (map[key] = { weight: 0, evidence: 0, inferred: true });
     v.weight += w;
@@ -56,7 +56,7 @@ export function inferPreferences(log: ReadonlyArray<FeedbackRecord>, items: Read
   };
   const t = now.getTime();
   for (const r of effectiveFeedback(log)) {
-    if (resetAt && r.createdAt < resetAt) continue;
+    if (resetAt && Date.parse(r.createdAt) < Date.parse(resetAt)) continue;
     const d = decay(r.createdAt, t);
     const apply = (id: string, w: number, colorLevel: boolean) => {
       const it = items.get(id);
@@ -73,7 +73,7 @@ export function inferPreferences(log: ReadonlyArray<FeedbackRecord>, items: Read
       apply(r.newItemId, INFER.signals.replacedNew, colorLevel);
     }
   }
-  return { colors, items: byItem, ...(resetAt ? { resetAt } : {}), computedAt: now.toISOString() };
+  return { colors: { ...colors }, items: { ...byItem }, ...(resetAt ? { resetAt } : {}), computedAt: now.toISOString() };
 }
 
 /** UI helper: reset inferred preferences (explicit ones are untouched). */
@@ -101,13 +101,14 @@ export function preferenceAdjustments(prefs: Preferences, candidate: { items: Re
   const items = candidate.items;
   if (!items.length) return 0;
   const { explicit, inferred } = prefs;
+  const dislikedColors = explicit.dislikedColors ?? [], likedColors = explicit.likedColors ?? [], dislikedCategories = explicit.dislikedCategories ?? [];
   let ex = 0;
   let inf = 0;
   for (const it of items) {
-    const colorExplicit = explicit.dislikedColors.includes(it.color) || explicit.likedColors.includes(it.color);
-    if (explicit.dislikedColors.includes(it.color)) ex -= ADJ.explicitColor;
-    else if (explicit.likedColors.includes(it.color)) ex += ADJ.explicitLiked;
-    if (explicit.dislikedCategories.includes(it.category)) ex -= ADJ.explicitCategory;
+    const colorExplicit = dislikedColors.includes(it.color) || likedColors.includes(it.color);
+    if (dislikedColors.includes(it.color)) ex -= ADJ.explicitColor;
+    else if (likedColors.includes(it.color)) ex += ADJ.explicitLiked;
+    if (dislikedCategories.includes(it.category)) ex -= ADJ.explicitCategory;
     if (explicit.formalityRange && (it.dressiness < explicit.formalityRange.min || it.dressiness > explicit.formalityRange.max)) ex -= ADJ.formality;
     const iv = inferred.items[it.id];
     if (iv && iv.evidence >= INFER.minEvidence) inf += squash(iv.weight) * ADJ.inferredPerItem;
@@ -119,5 +120,6 @@ export function preferenceAdjustments(prefs: Preferences, candidate: { items: Re
   void ctx; // reserved: per-occasion preferences later; kept in the signature so callers do not change
   const exAvg = ex / items.length;
   const infAvg = clamp(inf / items.length, ADJ.inferredCap);
-  return clamp(exAvg + infAvg, ADJ.total);
+  const out = clamp(exAvg + infAvg, ADJ.total);
+  return Number.isFinite(out) ? out : 0; // a corrupt weight must never poison a ranking
 }

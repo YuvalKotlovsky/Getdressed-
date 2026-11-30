@@ -86,3 +86,20 @@ test('export: consent => decisive pairs, personal source, deterministic; pre-con
   const s = mk('saved', ['t1'], '2026-12-01T08:00:00Z'); const u = mk('unsaved', ['t1'], '2026-12-01T08:05:00Z');
   assert.deepEqual(exportPersonalJudgments(mergeFeedback([s, u, mk('rejected', ['t9'], '2026-12-01T08:06:00Z')]), consent, 'me'), []);
 });
+
+test('export: consent time compares instants, not strings (offsets and fractions)', () => {
+  const c: TrainingConsent = { granted: true, version: 'tc-1', at: '2026-12-01T10:00:00Z' };
+  // 11:00+02:00 is 09:00Z: BEFORE consent, must not be exported although it sorts after as a string
+  const before = mergeFeedback([mk('worn', ['t1', 'b1', 's1'], '2026-12-01T11:00:00+02:00'), mk('rejected', ['t2', 'b1', 's1'], '2026-12-01T11:00:00+02:00')]);
+  assert.deepEqual(exportPersonalJudgments(before, c, 'me'), []);
+  // 10:00:00.500Z is AFTER consent although '...00.500Z' sorts before '...00Z' as a string
+  const after = mergeFeedback([mk('worn', ['t1', 'b1', 's1'], '2026-12-01T10:00:00.500Z'), mk('rejected', ['t2', 'b1', 's1'], '2026-12-01T10:00:00.500Z')]);
+  assert.equal(exportPersonalJudgments(after, c, 'me').length, 1);
+});
+
+test('export: annotator must be an opaque id (no names or emails)', () => {
+  const l = mergeFeedback([mk('worn', ['t1', 'b1', 's1'], '2026-12-02T08:00:00Z'), mk('rejected', ['t2', 'b1', 's1'], '2026-12-02T07:00:00Z')]);
+  assert.deepEqual(exportPersonalJudgments(l, consent, 'someone@example.com'), []);
+  assert.deepEqual(exportPersonalJudgments(l, consent, 'Dana Levi'), []);
+  assert.equal(exportPersonalJudgments(l, consent, 'u_8f3a').length, 1);
+});
