@@ -131,6 +131,10 @@ export interface SyncOp {
   uploadedPath?: string;
   /** object paths to delete (best effort) once the row write succeeds */
   cleanup?: string[];
+  /** failures that are NOT network errors (server rejections, unreadable photo); offline retries do not count */
+  serverFailures?: number;
+  /** the item never reached the cloud (no row to fall back to) */
+  created?: boolean;
 }
 
 export interface SyncState {

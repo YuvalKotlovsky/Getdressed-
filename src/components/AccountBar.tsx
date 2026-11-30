@@ -12,7 +12,7 @@ function confirm(title: string, body: string, yes: string, onYes: () => void) {
 
 /** Account, cloud-save status and calendar link. Replaces the old demo/mine switch. */
 export function AccountBar() {
-  const { accountEmail, settings, pendingIds, syncing, offline, localSaveFailed, retrySync, signOutAccount, staleEdits, restoreStaleEdit, dismissStaleEdit, stuckIds, discardStuck } = useApp();
+  const { accountEmail, settings, pendingIds, syncing, offline, localSaveFailed, retrySync, signOutAccount, staleEdits, restoreStaleEdit, dismissStaleEdit, stuckIds, stuckNew, discardStuck } = useApp();
   const [cal, setCal] = useState(false);
   const n = pendingIds.length;
   const unsaved = n + staleEdits.length;
@@ -40,7 +40,7 @@ export function AccountBar() {
           <Text style={text(13, '600', theme.warn)}>{stuckIds.length} שינויים לא מצליחים להישמר בענן.</Text>
           <View style={{ flexDirection: rowDir, gap: 16, marginTop: 8 }}>
             <Pressable accessibilityRole="button" onPress={retrySync}><Text style={text(13, '600', theme.accent)}>ניסיון חוזר</Text></Pressable>
-            <Pressable accessibilityRole="button" onPress={() => confirm('ביטול השינויים', 'השינויים האלה לא יישמרו, ותוצג הגרסה שבענן. לבטל?', 'ביטול השינויים', discardStuck)}><Text style={text(13, '400', theme.muted)}>ביטול השינויים</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => confirm('ביטול השינויים', stuckNew > 0 ? `${stuckNew} פריטים חדשים עוד לא נשמרו בענן ויימחקו מהמכשיר. שאר השינויים לא יישמרו ותוצג הגרסה שבענן. לבטל?` : 'השינויים האלה לא יישמרו, ותוצג הגרסה שבענן. לבטל?', 'ביטול השינויים', discardStuck)}><Text style={text(13, '400', theme.muted)}>ביטול השינויים</Text></Pressable>
           </View>
         </View>
       )}

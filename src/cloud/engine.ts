@@ -57,13 +57,13 @@ export function remoteToItem(row: RemoteRow, local?: Item): Item {
 
 /** Queue an upsert for a saved item. A changed local photo gets a fresh photo id; an earlier uploaded attempt is cleaned up later. */
 export function planSave(prev: Item | undefined, next: Item, prevOp: SyncOp | undefined, newId: () => string): SyncOp {
-  const base: SyncOp = prevOp && prevOp.kind === 'upsert' ? { ...prevOp } : { kind: 'upsert', attempts: 0, cleanup: [] };
+  const base: SyncOp = prevOp && prevOp.kind === 'upsert' ? { ...prevOp } : { kind: 'upsert', attempts: 0, cleanup: [], ...(prev ? {} : { created: true }) };
   if (next.photoUri && next.photoUri !== prev?.photoUri) {
     const cleanup = [...(base.cleanup ?? [])];
     if (base.uploadedPath) cleanup.push(base.uploadedPath); // superseded upload from a failed earlier attempt
-    return { ...base, cleanup, photoLocalUri: next.photoUri, photoId: newId(), uploadedPath: undefined, attempts: 0, lastError: undefined };
+    return { ...base, cleanup, photoLocalUri: next.photoUri, photoId: newId(), uploadedPath: undefined, attempts: 0, serverFailures: undefined, lastError: undefined };
   }
-  return { ...base, attempts: 0, lastError: undefined };
+  return { ...base, attempts: 0, serverFailures: undefined, lastError: undefined };
 }
 
 export function planDelete(prev: Item | undefined, prevOp: SyncOp | undefined): SyncOp {
@@ -99,7 +99,7 @@ export async function flushOp(
         let bytes: ArrayBuffer;
         try { bytes = await readPhoto(op.photoLocalUri); } catch (e) {
           // the local file is gone/unreadable: retrying cannot help, so the op is stuck right away (user can discard it)
-          return { done: false, op: { ...cur, attempts: Math.max(cur.attempts + 1, STUCK_AFTER), lastError: `photo_unreadable: ${msg(e)}`.slice(0, 200) } };
+          return { done: false, op: { ...cur, attempts: cur.attempts + 1, serverFailures: STUCK_AFTER, lastError: `photo_unreadable: ${msg(e)}`.slice(0, 200) } };
         }
         await api.uploadPhoto(target, bytes);
         cur = { ...cur, uploadedPath: target }; // persisted even if the row write below fails
@@ -116,13 +116,19 @@ export async function flushOp(
       await api.removePhotos(discard).catch(() => {});
       return { done: true, rejected: 'deleted', discard };
     }
-    return { done: false, op: { ...cur, attempts: cur.attempts + 1, lastError: msg(e) } };
+    const net = isNetworkError(e);
+    return { done: false, op: { ...cur, attempts: cur.attempts + 1, serverFailures: (cur.serverFailures ?? 0) + (net ? 0 : 1), lastError: msg(e) } };
   }
 }
 
 /** After this many failed attempts a pending change is shown as stuck, with a way to discard it. */
 export const STUCK_AFTER = 5;
-export const isStuck = (op: SyncOp) => op.attempts >= STUCK_AFTER;
+export const isStuck = (op: SyncOp) => (op.serverFailures ?? 0) >= STUCK_AFTER;
+/** Connectivity problems heal by themselves and must never count towards "stuck". */
+export const isNetworkError = (e: unknown) => /fetch failed|failed to fetch|network|load failed|timed? ?out|offline|econn|enotfound|aborted/i.test(e instanceof Error ? e.message : String(e));
+
+/** A pull that began with `started` may only advance the cursor if nobody changed it meanwhile (e.g. a discard cleared it). */
+export const mergeCursor = (current: string | undefined, pulled: string | undefined, started: string | undefined) => (current === started ? pulled : current);
 export const stuckIds = (pending: Record<string, SyncOp>) => Object.keys(pending).filter((id) => isStuck(pending[id]));
 
 /** Failure streak -> retry delay. A return to the foreground resets it so the retry is immediate, not after the 60s backoff. */
@@ -184,12 +190,19 @@ const addConflict = (list: StaleEdit[], c: StaleEdit) => [...list.filter((x) => 
 /** Apply the outcome of pushing one op. Pure, so both the app and the tests use the same rules. */
 export function applyFlushResult(s: SyncSlice, id: string, sent: SyncOp, res: FlushResult, now: string): SyncSlice {
   if (s.pending[id] !== sent) {
-    // edited again while sending: the newer op will run next. But an object this attempt uploaded that the newer op
-    // will not reuse (item deleted meanwhile, or photo replaced) would be orphaned: queue its removal.
+    // Edited again (or discarded) while sending: the newer op runs next. An object this attempt uploaded that the newer op
+    // will not reuse must not be orphaned, but the row may already point at it, so it is never removed right away while
+    // an op is pending: it joins that op's cleanup (removed after its write). With no op pending, only a FAILED attempt's
+    // object is unreferenced and removable; after a successful write it is the live photo and stays.
     const uploaded = res.done ? ('rejected' in res ? undefined : res.uploaded) : res.op.uploadedPath;
     const now2 = s.pending[id];
-    const reused = !!now2 && now2.kind === 'upsert' && !!sent.photoId && now2.photoId === sent.photoId;
-    if (!uploaded || reused || s.discard.includes(uploaded)) return s;
+    if (!uploaded) return s;
+    if (now2) {
+      if (now2.kind === 'upsert' && !!sent.photoId && now2.photoId === sent.photoId) return s;
+      if ((now2.cleanup ?? []).includes(uploaded)) return s;
+      return { ...s, pending: { ...s.pending, [id]: { ...now2, cleanup: [...(now2.cleanup ?? []), uploaded] } } };
+    }
+    if (res.done || s.discard.includes(uploaded)) return s;
     return { ...s, discard: [...s.discard, uploaded] };
   }
   const pending = { ...s.pending };

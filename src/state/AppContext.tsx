@@ -9,7 +9,7 @@ import { buildWeek } from '../logic/week';
 import { choiceKey } from '../logic/recommend';
 import { emptyAppData } from '../cloud/scope';
 import { getSupabase, supabaseApi } from '../cloud/client';
-import { RetryTracker, applyDiscardPending, applyFlushResult, applyPull, applyRestoreStale, flushOp, orphanedLocalUris, planDelete, planSave, pullAll, stuckIds, type CloudApi, type FlushResult } from '../cloud/engine';
+import { RetryTracker, applyDiscardPending, mergeCursor, referencedLocalUris, applyFlushResult, applyPull, applyRestoreStale, flushOp, orphanedLocalUris, planDelete, planSave, pullAll, stuckIds, type CloudApi, type FlushResult } from '../cloud/engine';
 import { newUuid } from '../cloud/uuid';
 import { createPhotoUrlCache } from '../cloud/photoUrls';
 import { useAuth } from '../auth/AuthContext';
@@ -52,6 +52,8 @@ interface Ctx {
   retrySync(): void;
   /** ids whose change keeps failing (shown with a way out) */
   stuckIds: string[];
+  /** how many of them never reached the cloud (discarding loses them) */
+  stuckNew: number;
   /** give up on the stuck changes: the cloud version comes back on the next sync */
   discardStuck(): void;
   /** signed URL (1h, cached in memory) or local copy for an item's photo */
@@ -87,7 +89,7 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   const cacheUnreadable = useRef(false);
   const flushing = useRef(false);
   const retry = useRef(new RetryTracker());
-  const prevRefs = useRef<AppData | null>(null);
+  const lastSaved = useRef<AppData | null>(null);
   const rerun = useRef(false);
   const alive = useRef(true);
   const photoUrls = useMemo(() => (api ? createPhotoUrlCache((p, ttl) => api.signedUrl(p, ttl)) : null), [api]);
@@ -96,16 +98,18 @@ export function AppProvider({ userId, email, children }: { userId: string; email
   useEffect(() => { loadData(userId).then(({ data: d, readFailed }) => { if (!alive.current) return; if (readFailed) { cacheUnreadable.current = true; setLocalSaveFailed(true); } setAll(d); setReady(true); }); }, [userId]);
   useEffect(() => {
     if (!ready || wiped.current || cacheUnreadable.current) return; // never overwrite a cache we could not read
-    saveData(all).then((ok) => { if (alive.current) setLocalSaveFailed(!ok); });
-  }, [all, ready]);
-
-  // Delete local photo copies nothing references any more (deleted/replaced items), checking conflicts and unsent uploads.
-  useEffect(() => {
-    const prev = prevRefs.current;
-    prevRefs.current = all;
-    if (!ready || wiped.current || !prev) return;
-    const slice = (a: AppData) => ({ items: a.data.items, conflicts: a.conflicts, pending: a.sync.pending });
-    for (const u of orphanedLocalUris(slice(prev), slice(all))) deleteLocalPhoto(u);
+    const prev = lastSaved.current;
+    saveData(all).then((ok) => {
+      if (alive.current) setLocalSaveFailed(!ok);
+      if (!ok || wiped.current) return;
+      lastSaved.current = all;
+      // Delete local photo copies nothing references any more, only AFTER the state that dropped them is stored
+      // (a crash in between leaves an orphan file, never a missing one) and re-checked against the live state.
+      if (!prev) return;
+      const slice = (a: AppData) => ({ items: a.data.items, conflicts: a.conflicts, pending: a.sync.pending });
+      const live = referencedLocalUris(slice(allRef.current));
+      for (const u of orphanedLocalUris(slice(prev), slice(all))) if (!live.has(u)) deleteLocalPhoto(u);
+    });
   }, [all, ready]);
 
   const data = all.data;
@@ -134,17 +138,19 @@ export function AppProvider({ userId, email, children }: { userId: string; email
         setAll((a) => {
           if (a.sync.pending[id] !== op) rerun.current = true; // edited again while sending: run once more (idempotent)
           const s = applyFlushResult({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, id, op, res, new Date().toISOString());
-          if (s.discard.length !== (a.sync.discard ?? []).length) rerun.current = true;
+          if (s.discard.length > (a.sync.discard ?? []).length) rerun.current = true;
           return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, discard: s.discard }, conflicts: s.conflicts };
         });
         if (!res.done) failed = true;
       }
-      const { rows, cursor } = await pullAll(api, allRef.current.sync.cursor);
+      const cursorAtStart = allRef.current.sync.cursor;
+      const { rows, cursor } = await pullAll(api, cursorAtStart);
       if (!alive.current || wiped.current) return;
       setAll((a) => {
         const s = applyPull({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, rows, new Date().toISOString());
-        if (s.discard.length) rerun.current = true; // removed at the start of the next run
-        return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, cursor, discard: s.discard }, conflicts: s.conflicts };
+        if (s.discard.length > (a.sync.discard ?? []).length) rerun.current = true; // new objects to remove: at the start of the next run
+        // a discard may have cleared the cursor while this pull was running: keep the full pull
+        return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, cursor: mergeCursor(a.sync.cursor, cursor, cursorAtStart), discard: s.discard }, conflicts: s.conflicts };
       });
       setOffline(false);
     } catch {
@@ -258,6 +264,7 @@ export function AppProvider({ userId, email, children }: { userId: string; email
     }),
     retrySync: () => { retry.current.reset(); flush(); },
     stuckIds: stuckIds(all.sync.pending),
+    stuckNew: stuckIds(all.sync.pending).filter((id) => all.sync.pending[id].created).length,
     discardStuck: () => setAll((a) => {
       const s = applyDiscardPending({ items: a.data.items, pending: a.sync.pending, conflicts: a.conflicts, discard: a.sync.discard ?? [] }, stuckIds(a.sync.pending));
       return { ...a, data: { ...a.data, items: s.items }, sync: { ...a.sync, pending: s.pending, discard: s.discard, cursor: s.cursor } };

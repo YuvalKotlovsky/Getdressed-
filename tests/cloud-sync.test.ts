@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ItemDeletedError, RetryTracker, STUCK_AFTER, applyDiscardPending, isStuck, orphanedLocalUris, startCursor, stuckIds, applyFlushResult, applyPull, applyRestoreStale, backoffMs, flushOp, mergeRemote, planDelete, planSave, pullAll, photoObjectPath, itemToRemoteData, type CloudApi, type RemoteRow } from '../src/cloud/engine';
+import * as eng from '../src/cloud/engine';
 import { accountKey, emptyAppData, parseStored } from '../src/cloud/scope';
 import { parseCloudConfig } from '../src/cloud/config';
 import { authErrorHe } from '../src/auth/errors';
@@ -418,16 +419,17 @@ test('A1b-4: delete racing an in-flight photo upload queues the uploaded object 
   const before = { items: [], pending: { [ITEM_ID]: del }, conflicts: [], discard: [] as string[] };
   const after = applyFlushResult(before, ITEM_ID, sent, res, NOW);
   const path = photoObjectPath(UID, ITEM_ID, 'race');
-  assert.deepEqual(after.discard, [path]);
-  assert.deepEqual(after.pending, before.pending); // the delete still runs
+  assert.deepEqual(after.discard, []); // not removed right away: the row points at it until the delete lands
+  assert.deepEqual(after.pending[ITEM_ID].cleanup, [...(del.cleanup ?? []), path]); // removed together with the tombstone
   assert.ok(objects.has(path));
-  await api.removePhotos(after.discard);
+  const done = await flushOp(api, UID, ITEM_ID, after.pending[ITEM_ID], undefined, read);
+  assert.equal(done.done, true);
   assert.equal(objects.has(path), false);
   // a failed attempt that had uploaded the photo counts too
   const sent2 = planSave(undefined, it, undefined, () => 'r2');
   const failed = await flushOp({ ...api, upsertItem: async () => { throw new Error('x'); } }, UID, ITEM_ID, sent2, it, read);
   assert.equal(failed.done, false);
-  assert.deepEqual(applyFlushResult({ ...before, pending: { [ITEM_ID]: planDelete(it, undefined) } }, ITEM_ID, sent2, failed, NOW).discard, [photoObjectPath(UID, ITEM_ID, 'r2')]);
+  assert.deepEqual(applyFlushResult({ ...before, pending: { [ITEM_ID]: planDelete(it, undefined) } }, ITEM_ID, sent2, failed, NOW).pending[ITEM_ID].cleanup, [photoObjectPath(UID, ITEM_ID, 'r2')]);
 });
 
 test('A1b-4b: a newer upsert that reuses the same photo id keeps the object (no discard)', async () => {
@@ -448,4 +450,48 @@ test('startCursor tolerates a corrupt cursor (full pull) and pullAll does not th
   assert.equal(r.rows.length, 1);
   assert.equal(r.cursor, r.rows[0].updated_at);
   assert.equal((await pullAll(api, 'garbage')).cursor && Date.parse((await pullAll(api, 'garbage')).cursor!) > 0, true);
+});
+
+test('review B1: a stale SUCCESS after a discard (no pending op) must not remove the live cloud photo', () => {
+  const it = item({ photoUri: 'file:///a.jpg' });
+  const sent: SyncOp = { kind: 'upsert', attempts: 0, photoId: 'p1', photoLocalUri: 'file:///a.jpg' };
+  const before = { items: [], pending: {}, conflicts: [], discard: [] as string[] };
+  const out = applyFlushResult(before, ITEM_ID, sent, { done: true, photoPath: 'u/p1.jpg', uploaded: 'u/p1.jpg' }, NOW);
+  assert.deepEqual(out.discard, []);
+  void it;
+});
+
+test('review B1: a stale SUCCESS with a newer upsert that has another photo id hands the object to that op (removed after its row write)', () => {
+  const sent: SyncOp = { kind: 'upsert', attempts: 0, photoId: 'p1' };
+  const newer: SyncOp = { kind: 'upsert', attempts: 0, photoId: 'p2', cleanup: ['old'] };
+  const before = { items: [item()], pending: { [ITEM_ID]: newer }, conflicts: [], discard: [] as string[] };
+  const out = applyFlushResult(before, ITEM_ID, sent, { done: true, photoPath: 'u/p1.jpg', uploaded: 'u/p1.jpg' }, NOW);
+  assert.deepEqual(out.discard, []);
+  assert.deepEqual(out.pending[ITEM_ID].cleanup, ['old', 'u/p1.jpg']);
+});
+
+test('review B2: a pull that started before the cursor was cleared must not write its old cursor back', () => {
+  assert.equal(eng.mergeCursor('A', 'B', 'A'), 'B'); // unchanged meanwhile: advance
+  assert.equal(eng.mergeCursor(undefined, 'B', 'A'), undefined); // cleared by a discard: keep the full pull
+  assert.equal(eng.mergeCursor('C', 'B', 'A'), 'C');
+});
+
+test('review S3: planSave marks a never-synced item; later edits keep the mark; edits of a known item do not have it', () => {
+  const first = planSave(undefined, item(), undefined, ids);
+  assert.equal(first.created, true);
+  assert.equal(planSave(item(), item({ name: 'x' }), first, ids).created, true);
+  assert.equal(planSave(item(), item({ name: 'x' }), undefined, ids).created, undefined);
+});
+
+test('review S4: offline retries never make an op stuck; only non-network failures count', async () => {
+  const { api, f } = fake();
+  f.offline = true;
+  const it = item();
+  let op = planSave(undefined, it, undefined, ids);
+  for (let i = 0; i < 12; i++) { const r = await flushOp(api, UID, ITEM_ID, op, it, read); if (r.done) return assert.fail(); op = r.op; }
+  assert.equal(op.attempts, 12);
+  assert.equal(isStuck(op), false);
+  f.offline = false; f.failUpsert = 99;
+  for (let i = 0; i < STUCK_AFTER; i++) { const r = await flushOp(api, UID, ITEM_ID, op, it, read); if (r.done) return assert.fail(); op = r.op; }
+  assert.equal(isStuck(op), true);
 });
