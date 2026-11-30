@@ -26,7 +26,7 @@ Caveat: `Choice.savedItemIds` references item ids; those rows sync separately, s
 - Triggers: server-set `updated_at` (`clock_timestamp()`), `version` incremented on every accepted write, `created_at` immutable, `(user_id, kind, key)` immutable (same lesson as the wardrobe id migration).
 
 ## 3. Conflict rules
-Whole-record last-write-wins, never field merge, ordered by `edited_at` (the device clock time of the user's edit). Server rule (trigger): `edited_at` is clamped to server time + 5 min; a write whose `edited_at` is OLDER than the stored one is silently ignored (the row stays; no error; `INSERT .. ON CONFLICT` returns no row, so the client must not depend on `returning`). Equal `edited_at` is accepted (retry of the same op). `updated_at` (server time) is only the pull cursor. Reason for `edited_at` instead of pure arrival order: an offline device that reconnects hours later must not overwrite a newer decision made on another device.
+Whole-record last-write-wins, never field merge, ordered by `edited_at` (the device clock time of the user's edit). Server rule (trigger): `edited_at` is clamped to server time + 60 s; a write whose `edited_at` is OLDER than the stored one is silently ignored (the row stays; no error; `INSERT .. ON CONFLICT` returns no row, so the client must not depend on `returning`). Equal `edited_at` is accepted (retry of the same op). `updated_at` (server time) is only the pull cursor. Reason for `edited_at` instead of pure arrival order: an offline device that reconnects hours later must not overwrite a newer decision made on another device.
 
 Unlike `wardrobe_items`, a tombstone is NOT terminal: a user may un-save and save the same day again, which reuses the key. A tombstone is just a newer edit with `deleted_at` set; a newer edit can clear it, an older one cannot. The remaining hole is the same as for items: a hard delete (service role / purge job) lets a very stale device recreate the row, so a purge job must keep tombstones for the maximum offline period (propose 90 days) and tombstones are not purged yet.
 
@@ -56,7 +56,7 @@ Applies to every existing `wmw:v2:<user id>` blob, including accounts that never
 - Sign-out wipe already removes the account cache; nothing extra on the server.
 
 ## 6. Risks and open points
-- Device clocks: `edited_at` trusts the device clock up to +60 s ahead. A device with a clock far in the past loses to everyone (acceptable); a clock +5 min ahead can mask other devices' edits for 5 min. Alternative (server-only ordering) was rejected because offline edits would then override newer decisions.
+- Device clocks: `edited_at` trusts the device clock up to +60 s ahead. A device with a clock far in the past loses to everyone (acceptable); a clock +60 s ahead can mask other devices' edits for 60 s. Alternative (server-only ordering) was rejected because offline edits would then override newer decisions.
 - Ignored stale writes are invisible to the pushing client; correctness relies on the pull following each push (always do push then pull).
 - `choice.savedItemIds` may reference an item deleted elsewhere: handled by the planner's `stale` flag, not by sync.
 - History grows without a purge; fine under the cap, but a "keep last N months" prune (tombstone) should be decided with A3 (feedback records will likely reuse `history` data and may need their own kind, e.g. `feedback`, in a later migration, plus the consent rules).

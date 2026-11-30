@@ -20,7 +20,7 @@ begin
   insert into public.user_records (user_id, kind, key, edited_at)
     values (uid, 'choice', 'zz-test|c', now() + interval '1 day');
   select * into r from public.user_records where user_id = uid and key = 'zz-test|c';
-  if r.edited_at > clock_timestamp() + interval '6 minutes' then raise exception 'FAIL edited_at not clamped'; end if;
+  if r.edited_at > clock_timestamp() + interval '2 minutes' then raise exception 'FAIL edited_at not clamped'; end if;
 
   -- newer edit accepted (version 2); stale edit silently ignored
   update public.user_records set data = '{"variant":2}', edited_at = clock_timestamp() + interval '1 minute'
